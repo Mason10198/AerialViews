@@ -27,6 +27,7 @@ class MediaPlaylist(
 
     private val windowVideos = initialVideos.toMutableList()
     private val windowLock = Any()
+    private val pairedIndices = mutableSetOf<Int>()
     private val scope = CoroutineScope(Dispatchers.IO)
 
     /**
@@ -50,7 +51,7 @@ class MediaPlaylist(
             return null
         }
 
-        position = calculateNext(++position)
+        position = nextUnpairedPosition()
         Timber.v("MediaPlaylist: nextItem() -> pos $position / $size (window: $windowSize)")
         checkAndRefillWindow()
 
@@ -73,6 +74,33 @@ class MediaPlaylist(
         position = calculateNext(position)
         return getItemAt(position) ?: skipForward()
     }
+
+    /** Only inspect resident items. Optional photo pairing must never refill the playlist. */
+    fun peekAhead(count: Int): List<IndexedValue<AerialMedia>> =
+        synchronized(windowLock) {
+            val residentSize = servableSize
+            if (residentSize <= 1 || position !in 0 until residentSize) return@synchronized emptyList()
+            (1..minOf(count, residentSize - 1)).mapNotNull { step ->
+                val index = (position + step) % residentSize
+                if (index in pairedIndices) return@mapNotNull null
+                windowVideos.getOrNull(index - windowOffset)?.let { IndexedValue(index, it) }
+            }
+        }
+
+    fun markPaired(index: Int) {
+        synchronized(windowLock) {
+            if (index in 0 until servableSize && index != position) pairedIndices.add(index)
+        }
+    }
+
+    private fun nextUnpairedPosition(): Int =
+        synchronized(windowLock) {
+            var next = calculateNext(position + 1)
+            while (servableSize > 1 && pairedIndices.remove(next)) {
+                next = calculateNext(next + 1)
+            }
+            next
+        }
 
     /**
      * Resolves [absoluteIndex] from the window, refilling synchronously on a hard miss.
@@ -117,7 +145,7 @@ class MediaPlaylist(
      */
     private fun skipForward(): AerialMedia? {
         repeat(MAX_SKIP) {
-            position = calculateNext(++position)
+            position = nextUnpairedPosition()
             getItemAt(position)?.let { return it }
         }
         Timber.e("MediaPlaylist: No item could be served from a playlist of $servableSize items")
@@ -218,6 +246,7 @@ class MediaPlaylist(
         if (trueEnd < servableSize) {
             Timber.w("MediaPlaylist: Chunk source exhausted at $trueEnd; reducing playlist size $servableSize -> $trueEnd")
             servableSize = trueEnd
+            pairedIndices.removeAll { it >= trueEnd }
         }
     }
 

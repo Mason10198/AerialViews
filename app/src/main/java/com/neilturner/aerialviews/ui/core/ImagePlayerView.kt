@@ -8,11 +8,13 @@ import android.os.Build
 import android.util.AttributeSet
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.LinearLayout
 import androidx.appcompat.widget.AppCompatImageView
 import coil3.ImageLoader
 import coil3.asDrawable
 import coil3.network.okhttp.OkHttpNetworkFetcherFactory
 import coil3.request.ImageRequest
+import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import com.hierynomus.protocol.transport.TransportException
 import com.hierynomus.smbj.common.SMBRuntimeException
@@ -31,10 +33,15 @@ import com.neilturner.aerialviews.ui.core.ImagePlayerHelper.buildOkHttpClient
 import com.neilturner.aerialviews.ui.helpers.BitmapHelper
 import com.neilturner.aerialviews.utils.FirebaseHelper
 import com.neilturner.aerialviews.utils.filename
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import me.kosert.flowbus.GlobalBus
 import timber.log.Timber
 import java.io.BufferedInputStream
@@ -56,6 +63,19 @@ class ImagePlayerView : FrameLayout {
     private val ioScope = CoroutineScope(Dispatchers.IO + ioJob)
     private val mainScope = CoroutineScope(Dispatchers.Main + mainJob)
 
+    private var companionLoad: Deferred<IndexedValue<Drawable>?>? = null
+    private var companionJob: Job? = null
+
+    @Volatile
+    private var imageGeneration = 0L
+
+    private fun cancelCompanion() {
+        companionJob?.cancel()
+        companionLoad?.cancel()
+        companionJob = null
+        companionLoad = null
+    }
+
     private var pausedTimestamp: Long = 0
     private var totalDuration: Long = 0
     private var remainingDuration: Long = 0
@@ -76,7 +96,21 @@ class ImagePlayerView : FrameLayout {
 
     private val foregroundImageView =
         AppCompatImageView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)
+        }
+
+    // Shows a second portrait photo next to the foreground one when two portrait photos are paired
+    private val companionImageView =
+        AppCompatImageView(context).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)
+            visibility = GONE
+        }
+    private val foregroundContainer =
+        LinearLayout(context).apply {
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT)
+            orientation = LinearLayout.HORIZONTAL
+            addView(foregroundImageView)
+            addView(companionImageView)
         }
     private val backgroundImageView =
         AppCompatImageView(context).apply {
@@ -99,10 +133,12 @@ class ImagePlayerView : FrameLayout {
 
     init {
         addView(backgroundImageView)
-        addView(foregroundImageView)
+        addView(foregroundContainer)
     }
 
     fun release() {
+        imageGeneration++
+        cancelCompanion()
         ioJob.cancel()
         mainJob.cancel()
         removeCallbacks(finishedRunnable)
@@ -125,10 +161,30 @@ class ImagePlayerView : FrameLayout {
             }.build()
 
     fun setImage(media: AerialMedia) {
+        val generation = ++imageGeneration
+        cancelCompanion()
+        val (targetWidth, targetHeight) = resolveTargetSize()
+        val candidates =
+            if (GeneralPrefs.photoPortraitSideBySide && targetWidth > targetHeight &&
+                !media.uri.filename.endsWith(".gif", ignoreCase = true)
+            ) {
+                listener?.portraitCompanionCandidates().orEmpty().take(MAX_PORTRAIT_COMPANION_ATTEMPTS)
+            } else {
+                emptyList()
+            }
+        // Start decoding ahead of the reveal, in parallel with the primary image.
+        if (candidates.isNotEmpty()) {
+            companionLoad =
+                ioScope.async {
+                    withTimeoutOrNull(COMPANION_PREFETCH_MS) {
+                        findPortraitCompanion(candidates, targetWidth, targetHeight)
+                    }
+                }
+        }
         ioScope.launch {
             val baseStream = ImagePlayerHelper.streamFromMedia(context, media)
             if (baseStream == null) {
-                loadImage(media, stripCredentialsForCoil(media))
+                loadImage(media, stripCredentialsForCoil(media), generation)
                 return@launch
             }
 
@@ -136,7 +192,7 @@ class ImagePlayerView : FrameLayout {
                 (media.source == AerialMediaSource.IMMICH) ||
                 (media.source == AerialMediaSource.NCMEMORIES)
             ) {
-                loadImage(media, baseStream)
+                loadImage(media, baseStream, generation)
                 return@launch
             }
 
@@ -152,7 +208,7 @@ class ImagePlayerView : FrameLayout {
                 val headerLength = readUpTo(stream, headerBytes, headerBytes.size)
                 if (headerLength <= 0) {
                     stream.close()
-                    loadImage(media, stripCredentialsForCoil(media))
+                    loadImage(media, stripCredentialsForCoil(media), generation)
                     return@launch
                 }
                 stream.unread(headerBytes, 0, headerLength)
@@ -171,19 +227,19 @@ class ImagePlayerView : FrameLayout {
                     "ImagePlayerView: Extracted EXIF in ${System.currentTimeMillis() - totalStartTime}ms...",
                 )
 
-                loadImage(media, stream)
+                loadImage(media, stream, generation)
             } catch (e: TransportException) {
                 Timber.e(e, "SMB transport dropped while reading image header")
                 stream.close()
-                onPlayerError()
+                if (generation == imageGeneration) onPlayerError()
             } catch (e: SMBRuntimeException) {
                 Timber.e(e, "SMB runtime error while reading image header")
                 stream.close()
-                onPlayerError()
+                if (generation == imageGeneration) onPlayerError()
             } catch (e: Exception) {
                 Timber.e(e, "Unexpected error reading image stream")
                 stream.close()
-                onPlayerError()
+                if (generation == imageGeneration) onPlayerError()
             }
         }
     }
@@ -191,7 +247,12 @@ class ImagePlayerView : FrameLayout {
     private fun loadImage(
         media: AerialMedia,
         data: Any?,
+        generation: Long,
     ) {
+        if (generation != imageGeneration) {
+            (data as? InputStream)?.let { runCatching { it.close() } }
+            return
+        }
         // Errors from the actual async network/disk load are delivered via onError, not here.
         try {
             val (targetWidth, targetHeight) = resolveTargetSize()
@@ -207,18 +268,29 @@ class ImagePlayerView : FrameLayout {
                         onStart = {
                             // resetImageTransforms()
                         },
-                        onSuccess = { image ->
+                        onSuccess = success@{ image ->
+                            if (generation != imageGeneration) return@success
                             val drawable = image.asDrawable(resources)
-                            blurHelper.update(drawable.takeIf { shouldShowBlurBackground(media, it) })
-                            setForegroundDrawable(drawable)
+                            val pending = companionLoad
+                            if (pending != null && isPortraitStill(media, drawable, targetWidth, targetHeight)) {
+                                companionJob =
+                                    mainScope.launch {
+                                        val companion = awaitPortraitCompanion(pending)
+                                        if (generation != imageGeneration) return@launch
+                                        companion?.let { listener?.onPortraitCompanionShown(it.index) }
+                                        showImage(media, drawable, companion?.value)
+                                    }
+                            } else {
+                                pending?.cancel()
+                                showImage(media, drawable, null)
+                            }
                         },
                     ).listener(
-                        onSuccess = { _, result ->
-                            setScaleMode(result.image.width, result.image.height)
-                            setupFinishedRunnable()
-                        },
                         onError = { _, result ->
-                            handleImageError(result.throwable)
+                            if (generation == imageGeneration) {
+                                cancelCompanion()
+                                handleImageError(result.throwable)
+                            }
                         },
                     ).build()
             imageLoader.enqueue(request)
@@ -233,7 +305,7 @@ class ImagePlayerView : FrameLayout {
                 }
             }
 
-            listener?.onImageError()
+            if (generation == imageGeneration) onPlayerError()
         }
     }
 
@@ -252,10 +324,68 @@ class ImagePlayerView : FrameLayout {
         return total
     }
 
-    private fun setForegroundDrawable(drawable: Drawable?) {
+    private fun showImage(
+        media: AerialMedia,
+        drawable: Drawable,
+        companion: Drawable?,
+    ) {
+        blurHelper.update(drawable.takeIf { shouldShowBlurBackground(media, it, companion != null) })
+        setForegroundDrawable(drawable, companion)
+        setScaleMode(drawable.intrinsicWidth, drawable.intrinsicHeight, companion != null)
+        setupFinishedRunnable()
+    }
+
+    /**
+     * Looks through the upcoming playlist images for another portrait photo to show next to
+     * the current one. Returns it with its playlist index, or null when none was found.
+     */
+    private suspend fun findPortraitCompanion(
+        candidates: List<IndexedValue<AerialMedia>>,
+        targetWidth: Int,
+        targetHeight: Int,
+    ): IndexedValue<Drawable>? {
+        for (candidate in candidates) {
+            val drawable = loadCompanionDrawable(candidate.value, targetWidth, targetHeight) ?: continue
+            if (isPortraitStill(candidate.value, drawable, targetWidth, targetHeight)) {
+                return IndexedValue(candidate.index, drawable)
+            }
+        }
+        return null
+    }
+
+    private suspend fun loadCompanionDrawable(
+        media: AerialMedia,
+        targetWidth: Int,
+        targetHeight: Int,
+    ): Drawable? =
+        try {
+            ImagePlayerHelper.streamFromMedia(context, media).use { stream ->
+                val request =
+                    ImageRequest
+                        .Builder(context)
+                        .data(stream ?: stripCredentialsForCoil(media))
+                        .size((targetWidth / 2).coerceAtLeast(1), targetHeight)
+                        .allowHardware(true)
+                        .build()
+                (imageLoader.execute(request) as? SuccessResult)?.image?.asDrawable(resources)
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Timber.d(e, "Unable to load optional portrait companion")
+            null
+        }
+
+    private fun setForegroundDrawable(
+        drawable: Drawable?,
+        companion: Drawable? = null,
+    ) {
         (foregroundImageView.drawable as? Animatable)?.stop()
         foregroundImageView.setImageDrawable(drawable)
         (drawable as? Animatable)?.start()
+
+        companionImageView.setImageDrawable(companion)
+        companionImageView.visibility = if (companion != null) VISIBLE else GONE
     }
 
     private fun shouldSkipBlurBackground(
@@ -263,9 +393,23 @@ class ImagePlayerView : FrameLayout {
         drawable: Drawable,
     ): Boolean = media.uri.filename.endsWith(".gif", ignoreCase = true) || drawable is Animatable
 
+    private fun isPortraitStill(
+        media: AerialMedia,
+        drawable: Drawable,
+        containerWidth: Int,
+        containerHeight: Int,
+    ): Boolean {
+        if (shouldSkipBlurBackground(media, drawable)) {
+            return false
+        }
+        return containerWidth > containerHeight &&
+            AspectRatio.fromDimensions(drawable.intrinsicWidth, drawable.intrinsicHeight) == AspectRatio.PORTRAIT
+    }
+
     private fun shouldShowBlurBackground(
         media: AerialMedia,
         drawable: Drawable,
+        sideBySide: Boolean,
     ): Boolean {
         if (shouldSkipBlurBackground(media, drawable)) {
             return false
@@ -277,7 +421,9 @@ class ImagePlayerView : FrameLayout {
             return false
         }
 
-        val (containerWidth, containerHeight) = resolveTargetSize()
+        val (targetWidth, containerHeight) = resolveTargetSize()
+        // Side by side, each copy of the photo only gets half of the width
+        val containerWidth = if (sideBySide) targetWidth / 2 else targetWidth
         if (containerWidth <= 0 || containerHeight <= 0) {
             return false
         }
@@ -303,6 +449,8 @@ class ImagePlayerView : FrameLayout {
 
     companion object {
         private const val STREAM_BUFFER_SIZE = 64 * 1024 // 64KB - helps reduce network round-trips
+        private const val MAX_PORTRAIT_COMPANION_ATTEMPTS = 6
+        private const val COMPANION_PREFETCH_MS = 1500L
     }
 
     private fun resolveTargetSize(): Pair<Int, Int> {
@@ -319,7 +467,10 @@ class ImagePlayerView : FrameLayout {
     }
 
     fun stop() {
+        imageGeneration++
         removeCallbacks(finishedRunnable)
+        removeCallbacks(errorRunnable)
+        cancelCompanion()
         setForegroundDrawable(null)
         pausedTimestamp = 0
         remainingDuration = 0
@@ -347,8 +498,13 @@ class ImagePlayerView : FrameLayout {
     private fun setScaleMode(
         width: Int,
         height: Int,
+        sideBySide: Boolean,
     ) {
-        foregroundImageView.scaleType = resolveForegroundScaleType(width, height)
+        // Side by side, each photo gets a box that is wider than a typical portrait photo,
+        // so cropping would cut off the top and bottom. Always show the whole photo instead.
+        val scaleType = if (sideBySide) ImageView.ScaleType.FIT_CENTER else resolveForegroundScaleType(width, height)
+        foregroundImageView.scaleType = scaleType
+        companionImageView.scaleType = scaleType
     }
 
     private fun resolveForegroundScaleType(
@@ -421,5 +577,9 @@ class ImagePlayerView : FrameLayout {
         fun onImageError()
 
         fun onImagePrepared()
+
+        fun portraitCompanionCandidates(): List<IndexedValue<AerialMedia>>
+
+        fun onPortraitCompanionShown(index: Int)
     }
 }
