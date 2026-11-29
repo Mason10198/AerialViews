@@ -26,7 +26,7 @@ internal class CollageLayoutTest {
     @Test
     fun `auto fits five mixed photos but avoids severely cropping skinny portraits`() {
         assertEquals(5, selectCollage(listOf(0.65f, 1.15f, 1.15f, 1.15f, 1.15f), 16f / 9, "auto").size)
-        assertEquals(listOf(0, 1), selectCollage(List(5) { 0.48f }, 16f / 9, "auto"))
+        assertEquals(listOf(0, 1, 2), selectCollage(List(5) { 0.48f }, 16f / 9, "auto"))
     }
 
     @Test
@@ -35,5 +35,19 @@ internal class CollageLayoutTest {
         assertEquals(listOf(0, 2), selectCollage(listOf(0.6f, 1.7f, 0.7f, 0.8f), 16f / 9, "2"))
         assertEquals(3, selectCollage(List(5) { 0.6f }, 16f / 9, "3").size)
         assertEquals(4, selectCollage(List(4) { 0.6f }, 16f / 9, "5").size)
+    }
+
+    @Test
+    fun `three portraits use height rather than forcing a portrait into a wide row`() {
+        val tiles = adaptiveCollageTiles(listOf(0.50f, 0.60f, 0.70f), 16f / 9)
+        assertTrue(tiles.all { it.top == 0f && it.bottom == 1f })
+        assertEquals(1f, tiles.last().right)
+    }
+
+    @Test
+    fun `a portrait with two wide photos uses a lead and a landscape stack`() {
+        val tiles = adaptiveCollageTiles(listOf(0.60f, 1.70f, 1.70f), 16f / 9)
+        assertEquals(1f, tiles.first().bottom)
+        assertEquals(0.5f, tiles[1].bottom)
     }
 }

@@ -8,6 +8,17 @@ internal class CollageImageLayout(
     context: Context,
     photos: List<PortraitCropImageView>,
 ) : ViewGroup(context) {
+    var aspects: List<Float> = emptyList()
+        set(value) {
+            field = value
+            requestLayout()
+        }
+
+    private fun tiles(
+        w: Int,
+        h: Int,
+    ): List<CollageTile> = if (aspects.size == count && h > 0) adaptiveCollageTiles(aspects, w.toFloat() / h) else collageTiles(count)
+
     var count = 1
         set(value) {
             field = value
@@ -25,7 +36,7 @@ internal class CollageImageLayout(
         val w = MeasureSpec.getSize(widthMeasureSpec)
         val h = MeasureSpec.getSize(heightMeasureSpec)
         setMeasuredDimension(w, h)
-        collageTiles(count).forEachIndexed { i, tile ->
+        tiles(w, h).forEachIndexed { i, tile ->
             getChildAt(i).measure(
                 MeasureSpec.makeMeasureSpec((w * tile.right).roundToInt() - (w * tile.left).roundToInt(), MeasureSpec.EXACTLY),
                 MeasureSpec.makeMeasureSpec((h * tile.bottom).roundToInt() - (h * tile.top).roundToInt(), MeasureSpec.EXACTLY),
@@ -40,7 +51,7 @@ internal class CollageImageLayout(
         r: Int,
         b: Int,
     ) {
-        collageTiles(count).forEachIndexed { i, tile ->
+        tiles(width, height).forEachIndexed { i, tile ->
             getChildAt(i).layout(
                 (width * tile.left).roundToInt(),
                 (height * tile.top).roundToInt(),

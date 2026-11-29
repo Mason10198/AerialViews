@@ -9,6 +9,7 @@ import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.neilturner.aerialviews.R
 import com.neilturner.aerialviews.models.enums.AerialMediaSource
@@ -273,8 +274,11 @@ class VideoPlayerView
             exoPlayer.stop()
         }
 
+        val videoAspect: Float
+            get() = exoPlayer.videoSize.let { if (it.height > 0) it.width * it.pixelWidthHeightRatio / it.height else 0f }
+
         val isPortraitVideo: Boolean
-            get() = exoPlayer.videoSize.let { it.width > 0 && it.height > 0 && it.width * it.pixelWidthHeightRatio < it.height }
+            get() = videoAspect in 0.0001f..<1f
 
         val currentPosition
             get() = exoPlayer.currentPosition.toInt()
@@ -441,6 +445,14 @@ class VideoPlayerView
             val h = videoSize.height
             Timber.i("Video size: ${w}x$h, unappliedRotationDegrees=${videoSize.unappliedRotationDegrees}")
 
+            if (w > 0 && h > 0) {
+                resizeMode =
+                    if (isPortraitVideo) {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    } else {
+                        VideoPlayerHelper.getResizeMode(GeneralPrefs.videoScale)
+                    }
+            }
             // Deferred so the view has been laid out and width/height are measured.
             post { applyPortraitOrientation(w, h) }
         }

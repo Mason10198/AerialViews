@@ -330,7 +330,7 @@ class ImagePlayerView : FrameLayout {
                     .size(targetWidth, targetHeight)
                     // The pre-S blurred background is a CPU bitmap operation. Coil hardware
                     // bitmaps cannot be drawn into the software canvas used by Drawable.toBitmap().
-                    .allowHardware(Build.VERSION.SDK_INT >= Build.VERSION_CODES.S || !GeneralPrefs.photoBackgroundBlurEnabled)
+                    .allowHardware(false)
                     .target(
                         onStart = {
                             // resetImageTransforms()
@@ -506,7 +506,7 @@ class ImagePlayerView : FrameLayout {
                         .Builder(context)
                         .data(stream ?: stripCredentialsForCoil(media))
                         .size((targetWidth / 2).coerceAtLeast(1), targetHeight)
-                        .allowHardware(true)
+                        .allowHardware(false)
                         .build()
                 (imageLoader.execute(request) as? SuccessResult)?.image?.asDrawable(resources)?.let { drawable ->
                     CompanionPhoto(media.source, drawable, preview.takeIf { smartStream != null })
@@ -524,11 +524,14 @@ class ImagePlayerView : FrameLayout {
         companions: List<Drawable> = emptyList(),
     ) {
         (foregroundImageView.drawable as? Animatable)?.stop()
+        if (drawable == null) foregroundImageView.clearBackdrop()
         foregroundImageView.setImageDrawable(drawable)
         (drawable as? Animatable)?.start()
 
         foregroundContainer.count = companions.size + 1
+        foregroundContainer.aspects = (listOfNotNull(drawable) + companions).map { it.intrinsicWidth.toFloat() / it.intrinsicHeight }
         photoViews.drop(1).forEachIndexed { i, view ->
+            if (i >= companions.size) view.clearBackdrop()
             view.setImageDrawable(companions.getOrNull(i))
             view.visibility = if (i < companions.size) VISIBLE else GONE
         }

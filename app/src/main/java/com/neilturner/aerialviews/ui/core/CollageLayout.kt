@@ -27,6 +27,26 @@ internal fun collageTiles(count: Int): List<CollageTile> =
         else -> emptyList()
     }
 
+internal fun adaptiveCollageTiles(
+    aspects: List<Float>,
+    screenAspect: Float,
+): List<CollageTile> {
+    val count = aspects.size
+    val basic = collageTiles(count)
+    if (count !in 2..3 || aspects.any { it <= 0f || !it.isFinite() }) return basic
+    val sum = aspects.sum()
+    var x = 0f
+    val columns =
+        aspects.mapIndexed { i, aspect ->
+            val next = if (i == count - 1) 1f else x + aspect / sum
+            CollageTile(x, 0f, next, 1f).also { x = next }
+        }
+
+    fun score(tiles: List<CollageTile>) = tiles.mapIndexed { i, tile -> tile.retainedArea(aspects[i], screenAspect) }.minOrNull() ?: 0f
+    if (score(columns) > score(basic)) return columns
+    return basic
+}
+
 private fun grid(
     left: Float,
     columns: Int,
@@ -48,7 +68,6 @@ internal fun selectCollage(
     val limit = if (setting == "auto") 5 else (setting.toIntOrNull() ?: 2).coerceIn(2, 5)
     val candidates = aspects.indices.drop(1).take(4)
     for (count in min(limit, candidates.size + 1) downTo 3) {
-        val tiles = collageTiles(count)
         var best: List<Int>? = null
         var bestScore = -1f
 
@@ -60,6 +79,7 @@ internal fun selectCollage(
                 for (index in left) visit(order + index, left - index)
                 return
             }
+            val tiles = adaptiveCollageTiles(order.map { aspects[it] }, screenAspect)
             val scores = order.mapIndexed { i, photo -> tiles[i].retainedArea(aspects[photo], screenAspect) }
             if (setting == "auto" && scores.any { it < 0.46f }) return
             val score = scores.sum()

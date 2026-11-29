@@ -1,7 +1,12 @@
 package com.neilturner.aerialviews.ui.core
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.RectF
 import android.widget.ImageView
 import androidx.appcompat.widget.AppCompatImageView
 import com.neilturner.aerialviews.providers.immich.ImmichFaceBox
@@ -19,6 +24,51 @@ internal class PortraitCropImageView(
     private var zoom = 1f
     private var maxZoom = Float.POSITIVE_INFINITY
     private val drawMatrix = Matrix()
+    private var backdrop: Bitmap? = null
+    private val backdropPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val backdropBounds = RectF()
+
+    override fun onDraw(canvas: Canvas) {
+        val bitmap = backdrop
+        if (bitmap != null) {
+            val zoom = maxOf(width.toFloat() / bitmap.width, height.toFloat() / bitmap.height)
+            val x = (width - bitmap.width * zoom) / 2f
+            val y = (height - bitmap.height * zoom) / 2f
+            backdropBounds.set(x, y, width - x, height - y)
+            canvas.save()
+            canvas.clipRect(0, 0, width, height)
+            canvas.drawBitmap(bitmap, null, backdropBounds, backdropPaint)
+            canvas.drawColor(0x42000000)
+            canvas.restore()
+        }
+        super.onDraw(canvas)
+    }
+
+    private fun updateBackdrop(enabled: Boolean) {
+        backdrop =
+            if (enabled) {
+                drawable?.let { source ->
+                    val w = source.intrinsicWidth
+                    val h = source.intrinsicHeight
+                    if (w <= 0 || h <= 0) return@let null
+                    val aspect = w.toFloat() / h
+                    val thumb = Bitmap.createBitmap((12 * aspect).toInt().coerceIn(3, 24), 12, Bitmap.Config.ARGB_8888)
+                    thumb.eraseColor(Color.DKGRAY)
+                    val old = android.graphics.Rect(source.bounds)
+                    try {
+                        source.setBounds(0, 0, thumb.width, thumb.height)
+                        source.draw(Canvas(thumb))
+                        thumb
+                    } catch (_: IllegalArgumentException) {
+                        thumb
+                    } finally {
+                        source.bounds = old
+                    }
+                }
+            } else {
+                null
+            }
+    }
 
     fun frame(
         type: ImageView.ScaleType,
@@ -26,6 +76,7 @@ internal class PortraitCropImageView(
         animated: Boolean,
         protectFaces: Boolean = false,
     ) {
+        updateBackdrop(protectFaces || type == ImageView.ScaleType.FIT_CENTER)
         faces = boxes
         this.protectFaces = protectFaces
         fill = type == ImageView.ScaleType.CENTER_CROP
@@ -49,6 +100,10 @@ internal class PortraitCropImageView(
     ) {
         super.onSizeChanged(w, h, oldw, oldh)
         calculateBase()
+    }
+
+    fun clearBackdrop() {
+        backdrop = null
     }
 
     private fun calculateBase() {

@@ -1,7 +1,10 @@
 package com.neilturner.aerialviews.providers.immich
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.os.Build
 import com.neilturner.aerialviews.data.network.ServerConfig
 import com.neilturner.aerialviews.data.network.SslHelper
 import com.neilturner.aerialviews.data.network.UrlParser
@@ -31,7 +34,13 @@ internal class ImmichVideoPreloader(
     private val scope: CoroutineScope,
 ) {
     private val directory = File(context.cacheDir, "$CACHE_PREFIX${UUID.randomUUID()}")
-    private val completed = linkedMapOf<Uri, File>()
+
+    private data class CachedVideo(
+        val file: File,
+        val backdrop: Bitmap?,
+    )
+
+    private val completed = linkedMapOf<Uri, CachedVideo>()
     private val attempted = mutableSetOf<Uri>()
     private var active: Pair<Uri, Deferred<File?>>? = null
     private val client by lazy {
@@ -44,7 +53,11 @@ internal class ImmichVideoPreloader(
             .build()
     }
 
-    fun local(uri: Uri): File? = completed[uri]?.takeIf(File::isFile)
+    fun local(uri: Uri): File? = completed[uri]?.file?.takeIf(File::isFile)
+
+    fun backdrop(uri: Uri): Bitmap? = completed[uri]?.backdrop
+
+    fun unavailable(uri: Uri): Boolean = uri in attempted && !isPreparing(uri) && local(uri) == null
 
     fun prepare(uri: Uri) {
         if (local(uri) != null || active?.second?.isActive == true || uri in attempted) return
@@ -53,7 +66,7 @@ internal class ImmichVideoPreloader(
         if (origin.scheme != target.scheme || origin.host != target.host || origin.port != target.port) return
         if (completed.size >= 2) {
             val oldest = completed.entries.first()
-            oldest.value.delete()
+            oldest.value.file.delete()
             completed.remove(oldest.key)
             attempted.remove(oldest.key)
         }
@@ -67,9 +80,9 @@ internal class ImmichVideoPreloader(
                 }.build()
         active = uri to
             scope.async {
-                val file = withContext(Dispatchers.IO) { download(request) }
-                if (file != null) completed[uri] = file
-                file
+                val cached = withContext(Dispatchers.IO) { download(request)?.let { CachedVideo(it, makeBackdrop(it)) } }
+                if (cached != null) completed[uri] = cached
+                cached?.file
             }
     }
 
@@ -86,6 +99,19 @@ internal class ImmichVideoPreloader(
         // No partially written clip is ever returned to the player.
         task?.invokeOnCompletion { directory.deleteRecursively() }
         if (task == null) directory.deleteRecursively()
+    }
+
+    private fun makeBackdrop(file: File): Bitmap? {
+        if (Build.VERSION.SDK_INT < 27) return null
+        return runCatching {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(file.absolutePath)
+                retriever.getScaledFrameAtTime(-1, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, 24, 24)
+            } finally {
+                retriever.release()
+            }
+        }.getOrNull()
     }
 
     private suspend fun download(request: Request): File? {

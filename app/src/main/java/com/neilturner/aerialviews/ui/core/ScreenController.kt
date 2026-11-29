@@ -90,6 +90,8 @@ class ScreenController(
     private val mainScope = CoroutineScope(Dispatchers.Main)
     private val videoPreloader = ImmichVideoPreloader(context, mainScope)
     private var preloadHold: Job? = null
+    private val deferredVideos = linkedMapOf<android.net.Uri, AerialMedia>()
+    private var portraitVideoBackdrop: android.widget.ImageView? = null
     private var mixedVideoTarget: android.net.Uri? = null
     private var mixedWorker: Job? = null
     private val mixedReady = mutableListOf<ImagePlayerView.MixedPhoto>()
@@ -878,20 +880,46 @@ class ScreenController(
             return
         }
 
-        val media =
-            if (previous) {
-                playlist.previousItem()
-            } else {
-                playlist.nextItem()
-            }
-
-        if (media == null) {
-            Timber.e("ScreenController: Playlist could not supply an item")
-            showLoadingError()
+        if (!ImmichMediaPrefs.preloadVideos) {
+            val media = if (previous) playlist.previousItem() else playlist.nextItem()
+            if (media != null) loadItem(media) else showLoadingError()
             return
         }
-
-        loadItem(media)
+        deferredVideos.entries.removeAll { videoPreloader.unavailable(it.key) }
+        if (!previous) {
+            val ready = deferredVideos.entries.firstOrNull { videoPreloader.local(it.key) != null }
+            if (ready != null) {
+                deferredVideos.remove(ready.key)
+                loadItem(ready.value)
+                return
+            }
+        }
+        repeat(playlist.size) {
+            val media = (if (previous) playlist.previousItem() else playlist.nextItem()) ?: return@repeat
+            if (media.type != AerialMediaType.VIDEO || media.source != AerialMediaSource.IMMICH ||
+                videoPreloader.local(media.uri) != null
+            ) {
+                deferredVideos.remove(media.uri)
+                loadItem(media)
+                return
+            }
+            if (!videoPreloader.unavailable(media.uri) && deferredVideos.putIfAbsent(media.uri, media) == null) {
+                Timber.i("Immich video deferred until disk preload completes")
+                prepareUpcomingVideo()
+            }
+        }
+        val pending = deferredVideos.keys.firstOrNull(videoPreloader::isPreparing)
+        if (pending != null) {
+            preloadHold?.cancel()
+            preloadHold =
+                mainScope.launch {
+                    videoPreloader.await(pending)
+                    preloadHold = null
+                    if (!isStopped && !blackOutMode) loadNextItem()
+                }
+        } else {
+            showLoadingError()
+        }
     }
 
     private fun savePlaybackPosition() {
@@ -1237,6 +1265,7 @@ class ScreenController(
     override fun onVideoPrepared() {
         if (!blackOutMode && PlaybackCallbacks.videoEventAppliesTo(currentMedia?.type)) {
             if (currentMedia?.uri?.let(videoPreloader::local) != null) prepareUpcomingVideo()
+            installPortraitVideoBackdrop()
             showMixedLayout()
             fadeInNextItem()
         }
@@ -1259,25 +1288,7 @@ class ScreenController(
         }
     }
 
-    override fun onImageFinished() {
-        val upcoming =
-            if (this::playlist.isInitialized && !loopUntilSkipped && ImmichMediaPrefs.preloadVideos) {
-                playlist.peekAhead(PLAYLIST_ITEMS_LOOKAHEAD).firstOrNull()?.value
-            } else {
-                null
-            }
-        if (upcoming != null && videoPreloader.isPreparing(upcoming.uri)) {
-            preloadHold?.cancel()
-            preloadHold =
-                mainScope.launch {
-                    videoPreloader.await(upcoming.uri)
-                    preloadHold = null
-                    fadeOutCurrentItem()
-                }
-        } else {
-            fadeOutCurrentItem()
-        }
-    }
+    override fun onImageFinished() = fadeOutCurrentItem()
 
     override fun onImageError() = handleError()
 
@@ -1394,9 +1405,28 @@ class ScreenController(
     private fun resetMixedLayout() {
         val parent = videoViewBinding.root.parent as? FrameLayout ?: return
         for (photo in mixedPhotoViews) parent.removeView(photo)
+        portraitVideoBackdrop?.let(parent::removeView)
+        portraitVideoBackdrop = null
         mixedPhotoViews = emptyList()
         videoViewBinding.root.layoutParams = FrameLayout.LayoutParams(-1, -1)
         videoPlayer.resizeMode = VideoPlayerHelper.getResizeMode(GeneralPrefs.videoScale)
+    }
+
+    private fun installPortraitVideoBackdrop() {
+        if (!videoPlayer.isPortraitVideo || portraitVideoBackdrop != null) return
+        val parent = videoViewBinding.root.parent as? FrameLayout ?: return
+        val frame = currentMedia?.uri?.let(videoPreloader::backdrop)
+        portraitVideoBackdrop =
+            android.widget.ImageView(context).apply {
+                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
+                if (frame != null) {
+                    setImageBitmap(frame)
+                    setColorFilter(0x48000000)
+                } else {
+                    setBackgroundColor(0xff202830.toInt())
+                }
+                parent.addView(this, parent.indexOfChild(videoViewBinding.root), FrameLayout.LayoutParams(-1, -1))
+            }
     }
 
     private fun prepareMixedLayout(
@@ -1433,18 +1463,24 @@ class ScreenController(
         val resident = playlist.peekAhead(PLAYLIST_ITEMS_LOOKAHEAD).associate { it.index to it.value.uri }
         val eligible = mixedReady.filter { resident[it.index] == it.media.uri }
         val portrait = eligible.filter { it.drawable.intrinsicWidth < it.drawable.intrinsicHeight }
-        val choices = mixedVideoChoices(eligible.size, portrait.isNotEmpty(), lastMixedLayout)
+        val photoPaneAspect = 2f * (parent.width.toFloat() / parent.height - videoPlayer.videoAspect)
+        val stack =
+            eligible.filter {
+                val aspect = it.drawable.intrinsicWidth.toFloat() / it.drawable.intrinsicHeight
+                minOf(aspect / photoPaneAspect, photoPaneAspect / aspect) >= 0.48f
+            }
+        val choices = mixedVideoChoices(stack.size, portrait.isNotEmpty(), lastMixedLayout, eligible.size)
         val choice = choices.randomOrNull() ?: MixedVideoLayout.SOLO
         lastMixedLayout = choice
         mixedWorker?.cancel()
         mixedVideoTarget = null
         mixedReady.clear()
         if (choice == MixedVideoLayout.SOLO) return
-        val photos = if (choice == MixedVideoLayout.PAIR) portrait.shuffled().take(1) else eligible.shuffled().take(2)
+        val photos = if (choice == MixedVideoLayout.PAIR) portrait.shuffled().take(1) else stack.shuffled().take(2)
         val videoOnLeft = kotlin.random.Random.nextBoolean()
         val w = parent.width
         val h = parent.height
-        val videoWidth = if (photos.size == 1) w / 2 else (w * 0.42f).toInt()
+        val videoWidth = (h * videoPlayer.videoAspect).toInt().coerceIn(1, w - 1)
         val photoWidth = w - videoWidth
         val videoLeft = if (videoOnLeft) 0 else photoWidth
         val photoLeft = if (videoOnLeft) videoWidth else 0
@@ -1471,6 +1507,14 @@ class ScreenController(
 
     private fun prepareUpcomingVideo() {
         if (ImmichMediaPrefs.preloadVideos && this::playlist.isInitialized) {
+            if (deferredVideos.isNotEmpty()) {
+                deferredVideos.entries.removeAll { videoPreloader.unavailable(it.key) }
+                val first = deferredVideos.keys.firstOrNull()
+                if (first != null) {
+                    videoPreloader.prepare(first)
+                    return
+                }
+            }
             playlist
                 .peekAhead(PLAYLIST_ITEMS_LOOKAHEAD)
                 .firstOrNull {
@@ -1487,7 +1531,12 @@ class ScreenController(
         if (GeneralPrefs.mixedVideoLayouts && this::playlist.isInitialized) {
             val upcoming = playlist.peekAhead(PLAYLIST_ITEMS_LOOKAHEAD)
             val firstVideo = upcoming.indexOfFirst { it.value.type == AerialMediaType.VIDEO }
-            if (firstVideo in 0..2) prepareMixedLayout(upcoming[firstVideo].value, upcoming.drop(firstVideo + 1))
+            val deferred = deferredVideos.values.firstOrNull()
+            if (deferred != null) {
+                prepareMixedLayout(deferred, upcoming)
+            } else if (firstVideo in 0..2) {
+                prepareMixedLayout(upcoming[firstVideo].value, upcoming.drop(firstVideo + 1))
+            }
         }
         currentMedia
             ?.takeIf { it.type == AerialMediaType.IMAGE }

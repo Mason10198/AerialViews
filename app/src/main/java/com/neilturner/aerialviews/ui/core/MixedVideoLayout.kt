@@ -12,7 +12,15 @@ internal fun mixedVideoChoices(
     readyPhotos: Int,
     hasPortraitPhoto: Boolean,
     last: MixedVideoLayout?,
+    usablePhotos: Int = readyPhotos,
 ): List<MixedVideoLayout> {
-    val choices = MixedVideoLayout.entries.filter { it.photos <= readyPhotos && (it != MixedVideoLayout.PAIR || hasPortraitPhoto) }
+    val choices =
+        MixedVideoLayout.entries.filter {
+            when (it) {
+                MixedVideoLayout.SOLO -> true
+                MixedVideoLayout.PAIR -> usablePhotos >= 1 && hasPortraitPhoto
+                MixedVideoLayout.STACK -> readyPhotos >= 2
+            }
+        }
     return choices.filterNot { it == last }.ifEmpty { choices }
 }
