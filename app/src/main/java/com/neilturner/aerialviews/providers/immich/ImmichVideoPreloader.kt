@@ -28,7 +28,7 @@ import java.io.OutputStream
 import java.util.UUID
 import java.util.concurrent.TimeUnit
 
-/** One sequential download, up to two complete clips, private to this screensaver session. */
+/** One sequential download, up to four complete clips, private to this screensaver session. */
 internal class ImmichVideoPreloader(
     context: Context,
     private val scope: CoroutineScope,
@@ -49,7 +49,7 @@ internal class ImmichVideoPreloader(
             .newBuilder()
             .followRedirects(false)
             .followSslRedirects(false)
-            .callTimeout(120, TimeUnit.SECONDS)
+            .callTimeout(300, TimeUnit.SECONDS)
             .build()
     }
 
@@ -59,13 +59,16 @@ internal class ImmichVideoPreloader(
 
     fun unavailable(uri: Uri): Boolean = uri in attempted && !isPreparing(uri) && local(uri) == null
 
-    fun prepare(uri: Uri) {
+    fun prepare(
+        uri: Uri,
+        protectedUri: Uri? = null,
+    ) {
         if (local(uri) != null || active?.second?.isActive == true || uri in attempted) return
         val origin = runCatching { UrlParser.parseServerUrl(ImmichMediaPrefs.url).toHttpUrlOrNull() }.getOrNull() ?: return
         val target = uri.toString().toHttpUrlOrNull() ?: return
         if (origin.scheme != target.scheme || origin.host != target.host || origin.port != target.port) return
-        if (completed.size >= 2) {
-            val oldest = completed.entries.first()
+        if (completed.size >= IMMICH_PRELOAD_CLIP_COUNT) {
+            val oldest = completed.entries.firstOrNull { it.key != protectedUri } ?: return
             oldest.value.file.delete()
             completed.remove(oldest.key)
             attempted.remove(oldest.key)
@@ -81,7 +84,10 @@ internal class ImmichVideoPreloader(
         active = uri to
             scope.async {
                 val cached = withContext(Dispatchers.IO) { download(request)?.let { CachedVideo(it, makeBackdrop(it)) } }
-                if (cached != null) completed[uri] = cached
+                if (cached != null) {
+                    completed[uri] = cached
+                    Timber.i("Immich preload cache: %d clips", completed.size)
+                }
                 cached?.file
             }
     }
@@ -124,7 +130,7 @@ internal class ImmichVideoPreloader(
             client.newCall(request).execute().use { response ->
                 if (response.code != 200) return null
                 val length = response.body.contentLength()
-                if (length !in 1..CLIP_LIMIT || directory.usableSpace < length + MIN_FREE_SPACE) return null
+                if (length !in 1..IMMICH_PRELOAD_CLIP_BYTES || directory.usableSpace < length + MIN_FREE_SPACE) return null
                 response.body.byteStream().use { input ->
                     file.outputStream().use { output -> copyImmichVideo(input, output, length) { coroutine.ensureActive() } }
                 }
@@ -136,7 +142,7 @@ internal class ImmichVideoPreloader(
             Timber.i("Immich preload canceled after %d bytes", file.length())
             throw e
         } catch (_: IOException) {
-            Timber.i("Immich preload unavailable; streaming remains available")
+            Timber.i("Immich preload unavailable")
             return null
         } finally {
             if (!ready) file.delete()
@@ -154,10 +160,12 @@ internal class ImmichVideoPreloader(
             cleaned = true
         }
 
-        const val CLIP_LIMIT = 128L * 1024 * 1024
-        const val MIN_FREE_SPACE = 256L * 1024 * 1024
+        const val MIN_FREE_SPACE = 512L * 1024 * 1024
     }
 }
+
+internal const val IMMICH_PRELOAD_CLIP_COUNT = 4
+internal const val IMMICH_PRELOAD_CLIP_BYTES = 256L * 1024 * 1024
 
 internal fun copyImmichVideo(
     input: InputStream,

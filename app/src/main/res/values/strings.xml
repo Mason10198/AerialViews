@@ -1031,7 +1031,7 @@
     <string name="playlist_collage_size_five">Up to 5 photos</string>
     <string name="playlist_collage_size_auto">Auto (based on photo shape)</string>
     <string name="immich_preload_videos">Preload upcoming Immich videos</string>
-    <string name="immich_preload_videos_summary">Buffer up to two clips to temporary disk storage while photos play.</string>
+    <string name="immich_preload_videos_summary">Download one at a time and keep up to four clips (256 MiB each) in temporary storage.</string>
     <string name="playlist_mixed_video_layouts">Mix portrait videos and photos</string>
     <string name="playlist_mixed_video_layouts_summary">Shuffle solo videos with portrait videos beside one or two photos.</string>
 </resources>

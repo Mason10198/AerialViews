@@ -30,6 +30,7 @@ import com.neilturner.aerialviews.models.prefs.GeneralPrefs
 import com.neilturner.aerialviews.models.prefs.ImmichMediaPrefs
 import com.neilturner.aerialviews.models.prefs.SonosPrefs
 import com.neilturner.aerialviews.models.videos.AerialMedia
+import com.neilturner.aerialviews.providers.immich.IMMICH_PRELOAD_CLIP_COUNT
 import com.neilturner.aerialviews.providers.immich.ImmichVideoPreloader
 import com.neilturner.aerialviews.services.KtorServer
 import com.neilturner.aerialviews.services.MediaService
@@ -1507,20 +1508,21 @@ class ScreenController(
 
     private fun prepareUpcomingVideo() {
         if (ImmichMediaPrefs.preloadVideos && this::playlist.isInitialized) {
-            if (deferredVideos.isNotEmpty()) {
-                deferredVideos.entries.removeAll { videoPreloader.unavailable(it.key) }
-                val first = deferredVideos.keys.firstOrNull()
-                if (first != null) {
-                    videoPreloader.prepare(first)
-                    return
-                }
-            }
-            playlist
-                .peekAhead(PLAYLIST_ITEMS_LOOKAHEAD)
-                .firstOrNull {
-                    it.value.type == AerialMediaType.VIDEO && it.value.source == AerialMediaSource.IMMICH
-                }?.value
-                ?.let { videoPreloader.prepare(it.uri) }
+            deferredVideos.entries.removeAll { videoPreloader.unavailable(it.key) }
+            val playing = currentMedia?.takeIf { it.type == AerialMediaType.VIDEO }?.uri
+            val upcoming =
+                playlist
+                    .peekAhead(PLAYLIST_ITEMS_LOOKAHEAD)
+                    .asSequence()
+                    .map { it.value }
+                    .filter { it.type == AerialMediaType.VIDEO && it.source == AerialMediaSource.IMMICH }
+                    .map { it.uri }
+            (deferredVideos.keys.asSequence() + upcoming)
+                .distinct()
+                .filter { it != playing && !videoPreloader.unavailable(it) }
+                .take(IMMICH_PRELOAD_CLIP_COUNT - if (playing != null) 1 else 0)
+                .firstOrNull { videoPreloader.local(it) == null }
+                ?.let { videoPreloader.prepare(it, playing) }
         }
     }
 
