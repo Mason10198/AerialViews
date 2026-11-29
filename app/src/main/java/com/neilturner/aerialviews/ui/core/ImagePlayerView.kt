@@ -25,6 +25,10 @@ import com.neilturner.aerialviews.models.enums.ProgressBarLocation
 import com.neilturner.aerialviews.models.enums.ProgressBarType
 import com.neilturner.aerialviews.models.prefs.GeneralPrefs
 import com.neilturner.aerialviews.models.videos.AerialMedia
+import com.neilturner.aerialviews.providers.immich.FaceCropPreview
+import com.neilturner.aerialviews.providers.immich.ImmichFaceBox
+import com.neilturner.aerialviews.providers.immich.ImmichFaceCropSource
+import com.neilturner.aerialviews.providers.immich.faceCropPreview
 import com.neilturner.aerialviews.services.InputStreamFetcher
 import com.neilturner.aerialviews.ui.controls.ProgressBarEvent
 import com.neilturner.aerialviews.ui.controls.ProgressState
@@ -40,6 +44,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.joinAll
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import me.kosert.flowbus.GlobalBus
@@ -63,13 +68,22 @@ class ImagePlayerView : FrameLayout {
     private val ioScope = CoroutineScope(Dispatchers.IO + ioJob)
     private val mainScope = CoroutineScope(Dispatchers.Main + mainJob)
 
-    private var companionLoad: Deferred<IndexedValue<Drawable>?>? = null
+    private data class CompanionPhoto(
+        val drawable: Drawable,
+        val preview: FaceCropPreview?,
+    )
+
+    private val faceSource = ImmichFaceCropSource()
+    private var primaryFaces: Deferred<List<ImmichFaceBox>>? = null
+    private var companionLoad: Deferred<IndexedValue<CompanionPhoto>?>? = null
     private var companionJob: Job? = null
 
     @Volatile
     private var imageGeneration = 0L
 
     private fun cancelCompanion() {
+        primaryFaces?.cancel()
+        primaryFaces = null
         companionJob?.cancel()
         companionLoad?.cancel()
         companionJob = null
@@ -95,13 +109,15 @@ class ImagePlayerView : FrameLayout {
     private var pendingSetupToken: Long = -1
 
     private val foregroundImageView =
-        AppCompatImageView(context).apply {
+        PortraitCropImageView(context).apply {
+            cropToPadding = true
             layoutParams = LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)
         }
 
     // Shows a second portrait photo next to the foreground one when two portrait photos are paired
     private val companionImageView =
-        AppCompatImageView(context).apply {
+        PortraitCropImageView(context).apply {
+            cropToPadding = true
             layoutParams = LinearLayout.LayoutParams(0, LayoutParams.MATCH_PARENT, 1f)
             visibility = GONE
         }
@@ -181,7 +197,16 @@ class ImagePlayerView : FrameLayout {
                     }
                 }
         }
+        val preview = if (candidates.isNotEmpty()) smartPreview(media) else null
+        if (preview != null) {
+            primaryFaces = ioScope.async { faceSource.load(preview) }
+        }
         ioScope.launch {
+            val smartStream = preview?.let { ImagePlayerHelper.streamFromMedia(context, it.media) }
+            if (smartStream != null) {
+                loadImage(media, smartStream, generation, usingFacePreview = true)
+                return@launch
+            }
             val baseStream = ImagePlayerHelper.streamFromMedia(context, media)
             if (baseStream == null) {
                 loadImage(media, stripCredentialsForCoil(media), generation)
@@ -248,6 +273,7 @@ class ImagePlayerView : FrameLayout {
         media: AerialMedia,
         data: Any?,
         generation: Long,
+        usingFacePreview: Boolean = false,
     ) {
         if (generation != imageGeneration) {
             (data as? InputStream)?.let { runCatching { it.close() } }
@@ -277,11 +303,29 @@ class ImagePlayerView : FrameLayout {
                                     mainScope.launch {
                                         val companion = awaitPortraitCompanion(pending)
                                         if (generation != imageGeneration) return@launch
+                                        val primary = primaryFaces
+                                        val firstFaces = primary.takeIf { companion != null && usingFacePreview }
+                                        val secondFaces =
+                                            companion?.value?.preview?.let { preview ->
+                                                ioScope.async { faceSource.load(preview) }
+                                            }
+                                        val (first, second) =
+                                            try {
+                                                withTimeoutOrNull(FACE_REVEAL_DEADLINE_MS) {
+                                                    listOfNotNull(firstFaces, secondFaces).joinAll()
+                                                }
+                                                firstFaces.readyFaces() to secondFaces.readyFaces()
+                                            } finally {
+                                                primary?.cancel()
+                                                secondFaces?.cancel()
+                                            }
+                                        if (generation != imageGeneration) return@launch
                                         companion?.let { listener?.onPortraitCompanionShown(it.index) }
-                                        showImage(media, drawable, companion?.value)
+                                        showImage(media, drawable, companion?.value?.drawable, first, second)
                                     }
                             } else {
                                 pending?.cancel()
+                                primaryFaces?.cancel()
                                 showImage(media, drawable, null)
                             }
                         },
@@ -328,10 +372,12 @@ class ImagePlayerView : FrameLayout {
         media: AerialMedia,
         drawable: Drawable,
         companion: Drawable?,
+        firstFaces: List<ImmichFaceBox> = emptyList(),
+        secondFaces: List<ImmichFaceBox> = emptyList(),
     ) {
         blurHelper.update(drawable.takeIf { shouldShowBlurBackground(media, it, companion != null) })
         setForegroundDrawable(drawable, companion)
-        setScaleMode(drawable.intrinsicWidth, drawable.intrinsicHeight, companion != null)
+        setScaleMode(drawable.intrinsicWidth, drawable.intrinsicHeight, companion != null, firstFaces, secondFaces)
         setupFinishedRunnable()
     }
 
@@ -343,23 +389,33 @@ class ImagePlayerView : FrameLayout {
         candidates: List<IndexedValue<AerialMedia>>,
         targetWidth: Int,
         targetHeight: Int,
-    ): IndexedValue<Drawable>? {
+    ): IndexedValue<CompanionPhoto>? {
         for (candidate in candidates) {
-            val drawable = loadCompanionDrawable(candidate.value, targetWidth, targetHeight) ?: continue
-            if (isPortraitStill(candidate.value, drawable, targetWidth, targetHeight)) {
-                return IndexedValue(candidate.index, drawable)
+            val media = candidate.value
+            val preview = smartPreview(media)
+            val photo = loadCompanionDrawable(media, preview, targetWidth, targetHeight) ?: continue
+            if (isPortraitStill(media, photo.drawable, targetWidth, targetHeight)) {
+                return IndexedValue(candidate.index, photo)
             }
         }
         return null
     }
 
+    private suspend fun Deferred<List<ImmichFaceBox>>?.readyFaces(): List<ImmichFaceBox> =
+        if (this != null && isCompleted && !isCancelled) await() else emptyList()
+
+    private fun smartPreview(media: AerialMedia): FaceCropPreview? =
+        if (GeneralPrefs.photoPortraitPairFill && GeneralPrefs.photoPortraitPairSmartCrop) faceCropPreview(media) else null
+
     private suspend fun loadCompanionDrawable(
         media: AerialMedia,
+        preview: FaceCropPreview?,
         targetWidth: Int,
         targetHeight: Int,
-    ): Drawable? =
+    ): CompanionPhoto? =
         try {
-            ImagePlayerHelper.streamFromMedia(context, media).use { stream ->
+            val smartStream = preview?.let { ImagePlayerHelper.streamFromMedia(context, it.media) }
+            (smartStream ?: ImagePlayerHelper.streamFromMedia(context, media)).use { stream ->
                 val request =
                     ImageRequest
                         .Builder(context)
@@ -367,7 +423,9 @@ class ImagePlayerView : FrameLayout {
                         .size((targetWidth / 2).coerceAtLeast(1), targetHeight)
                         .allowHardware(true)
                         .build()
-                (imageLoader.execute(request) as? SuccessResult)?.image?.asDrawable(resources)
+                (imageLoader.execute(request) as? SuccessResult)?.image?.asDrawable(resources)?.let { drawable ->
+                    CompanionPhoto(drawable, preview.takeIf { smartStream != null })
+                }
             }
         } catch (e: CancellationException) {
             throw e
@@ -451,6 +509,7 @@ class ImagePlayerView : FrameLayout {
         private const val STREAM_BUFFER_SIZE = 64 * 1024 // 64KB - helps reduce network round-trips
         private const val MAX_PORTRAIT_COMPANION_ATTEMPTS = 6
         private const val COMPANION_PREFETCH_MS = 1500L
+        private const val FACE_REVEAL_DEADLINE_MS = 180L
     }
 
     private fun resolveTargetSize(): Pair<Int, Int> {
@@ -499,6 +558,8 @@ class ImagePlayerView : FrameLayout {
         width: Int,
         height: Int,
         sideBySide: Boolean,
+        firstFaces: List<ImmichFaceBox>,
+        secondFaces: List<ImmichFaceBox>,
     ) {
         val scaleType =
             when {
@@ -506,8 +567,8 @@ class ImagePlayerView : FrameLayout {
                 GeneralPrefs.photoPortraitPairFill -> ImageView.ScaleType.CENTER_CROP
                 else -> ImageView.ScaleType.FIT_CENTER
             }
-        foregroundImageView.scaleType = scaleType
-        companionImageView.scaleType = scaleType
+        foregroundImageView.frame(scaleType, firstFaces)
+        companionImageView.frame(scaleType, secondFaces)
     }
 
     private fun resolveForegroundScaleType(

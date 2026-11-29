@@ -256,6 +256,7 @@ object GeneralPrefs : KotprefModel() {
     var slideshowSpeed by stringPref("30", "slideshow_speed")
     var photoPortraitSideBySide by booleanPref(false, "photo_portrait_side_by_side")
     var photoPortraitPairFill by booleanPref(false, "photo_portrait_pair_fill")
+    var photoPortraitPairSmartCrop by booleanPref(false, "photo_portrait_pair_smart_crop")
     var photoScalePortrait by nullableEnumValuePref(PhotoScale.CENTER_CROP, "photo_scale_portrait")
     var photoScaleLandscape by nullableEnumValuePref(PhotoScale.CENTER_CROP, "photo_scale_landscape")
     var photoBackgroundBlurEnabled by booleanPref(true, "photo_background_blur_enabled")

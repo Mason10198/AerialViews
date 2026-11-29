@@ -820,6 +820,8 @@
     <string name="playlist_photo_portrait_side_by_side_summary">Pair a portrait photo with the next portrait photo in the playlist</string>
     <string name="playlist_photo_portrait_pair_fill_title">Fill the screen with portrait pairs</string>
     <string name="playlist_photo_portrait_pair_fill_summary">Crop each portrait to fill its half of the screen. Turn off to keep the whole photo visible.</string>
+    <string name="playlist_photo_portrait_pair_smart_crop_title">Frame portrait pairs around faces</string>
+    <string name="playlist_photo_portrait_pair_smart_crop_summary">Use Immich face positions with API-key access and Preview photo quality. Use a center crop when face data is unavailable.</string>
 
     <string name="playlist_playback_speed_changed">Playback speed changed to: %1$s</string>
     <string name="playlist_playback_speed_reset">Playback speed reset to 1x (no actions assigned)</string>
