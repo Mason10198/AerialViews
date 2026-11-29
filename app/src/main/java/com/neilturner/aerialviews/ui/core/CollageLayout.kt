@@ -67,7 +67,9 @@ internal fun selectCollage(
     if (aspects.isEmpty()) return emptyList()
     val limit = if (setting == "auto") 5 else (setting.toIntOrNull() ?: 2).coerceIn(2, 5)
     val candidates = aspects.indices.drop(1).take(4)
-    for (count in min(limit, candidates.size + 1) downTo 3) {
+    var bestAuto: List<Int>? = null
+    var bestAutoScore = -1f
+    for (count in min(limit, candidates.size + 1) downTo if (setting == "auto") 2 else 3) {
         var best: List<Int>? = null
         var bestScore = -1f
 
@@ -81,16 +83,28 @@ internal fun selectCollage(
             }
             val tiles = adaptiveCollageTiles(order.map { aspects[it] }, screenAspect)
             val scores = order.mapIndexed { i, photo -> tiles[i].retainedArea(aspects[photo], screenAspect) }
-            if (setting == "auto" && scores.any { it < 0.46f }) return
-            val score = scores.sum()
+            val weakest = scores.minOrNull() ?: return
+            if (setting == "auto" && weakest < 0.56f && count > 2) return
+            // Reward a bigger grid only when it does not cost much usable picture area.
+            val score = if (setting == "auto") 0.55f * weakest + 0.45f * scores.average().toFloat() + 0.035f * count else scores.sum()
             if (score > bestScore) {
                 bestScore = score
                 best = order
             }
         }
         visit(listOf(0), candidates)
-        best?.let { return it }
+        if (setting != "auto") best?.let { return it }
+        if (best != null && bestScore > bestAutoScore) {
+            bestAuto = best
+            bestAutoScore = bestScore
+        }
     }
-    val portrait = candidates.firstOrNull { aspects[it] < 1f }
-    return if (portrait != null) listOf(0, portrait) else listOf(0)
+    bestAuto?.let { return it }
+    val best =
+        if (setting == "2") {
+            candidates.firstOrNull { aspects[it] < 1f }
+        } else {
+            candidates.maxByOrNull { min(aspects[0] + aspects[it], screenAspect) / maxOf(aspects[0] + aspects[it], screenAspect) }
+        }
+    return if (best != null) listOf(0, best) else listOf(0)
 }

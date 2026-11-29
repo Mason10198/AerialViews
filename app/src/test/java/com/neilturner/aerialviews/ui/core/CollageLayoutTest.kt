@@ -50,4 +50,9 @@ internal class CollageLayoutTest {
         assertEquals(1f, tiles.first().bottom)
         assertEquals(0.5f, tiles[1].bottom)
     }
+
+    @Test
+    fun `auto uses a compatible landscape companion instead of a solo portrait`() {
+        assertEquals(listOf(0, 1), selectCollage(listOf(0.6f, 1.20f), 16f / 9, "auto"))
+    }
 }

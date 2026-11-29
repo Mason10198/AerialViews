@@ -6,17 +6,17 @@ import org.junit.jupiter.api.Test
 internal class MixedVideoLayoutTest {
     @Test
     fun `no prepared photos always plays solo`() {
-        assertEquals(listOf(MixedVideoLayout.SOLO), mixedVideoChoices(0, false, MixedVideoLayout.SOLO))
+        assertEquals(listOf(MixedVideoLayout.SOLO), mixedVideoChoices(0, MixedVideoLayout.SOLO))
     }
 
     @Test
-    fun `pair requires a portrait but stacks can use two landscape photos`() {
-        assertEquals(listOf(MixedVideoLayout.STACK), mixedVideoChoices(2, false, MixedVideoLayout.SOLO))
-        assertEquals(listOf(MixedVideoLayout.PAIR), mixedVideoChoices(1, true, MixedVideoLayout.SOLO))
+    fun `any prepared photo can pair and two compatible photos can form a three pane layout`() {
+        assertEquals(listOf(MixedVideoLayout.PAIR, MixedVideoLayout.STACK), mixedVideoChoices(2, MixedVideoLayout.SOLO))
+        assertEquals(listOf(MixedVideoLayout.PAIR), mixedVideoChoices(0, MixedVideoLayout.SOLO, usablePhotos = 1))
     }
 
     @Test
     fun `does not repeat a layout when viable alternatives exist`() {
-        assertEquals(listOf(MixedVideoLayout.SOLO, MixedVideoLayout.STACK), mixedVideoChoices(2, true, MixedVideoLayout.PAIR))
+        assertEquals(listOf(MixedVideoLayout.STACK), mixedVideoChoices(2, MixedVideoLayout.PAIR))
     }
 }

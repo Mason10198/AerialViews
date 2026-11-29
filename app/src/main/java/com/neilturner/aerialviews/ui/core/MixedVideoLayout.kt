@@ -10,17 +10,19 @@ internal enum class MixedVideoLayout(
 
 internal fun mixedVideoChoices(
     readyPhotos: Int,
-    hasPortraitPhoto: Boolean,
     last: MixedVideoLayout?,
     usablePhotos: Int = readyPhotos,
 ): List<MixedVideoLayout> {
     val choices =
-        MixedVideoLayout.entries.filter {
-            when (it) {
-                MixedVideoLayout.SOLO -> true
-                MixedVideoLayout.PAIR -> usablePhotos >= 1 && hasPortraitPhoto
-                MixedVideoLayout.STACK -> readyPhotos >= 2
-            }
+        buildList {
+            if (usablePhotos > 0) add(MixedVideoLayout.PAIR)
+            if (readyPhotos >= 2) add(MixedVideoLayout.STACK)
         }
+    if (choices.isEmpty()) return listOf(MixedVideoLayout.SOLO)
     return choices.filterNot { it == last }.ifEmpty { choices }
 }
+
+internal fun photoFitScore(
+    aspect: Float,
+    tileAspect: Float,
+): Float = if (aspect > 0f && tileAspect > 0f) minOf(aspect / tileAspect, tileAspect / aspect) else 0f
