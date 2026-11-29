@@ -500,9 +500,12 @@ class ImagePlayerView : FrameLayout {
         height: Int,
         sideBySide: Boolean,
     ) {
-        // Side by side, each photo gets a box that is wider than a typical portrait photo,
-        // so cropping would cut off the top and bottom. Always show the whole photo instead.
-        val scaleType = if (sideBySide) ImageView.ScaleType.FIT_CENTER else resolveForegroundScaleType(width, height)
+        val scaleType =
+            when {
+                !sideBySide -> resolveForegroundScaleType(width, height)
+                GeneralPrefs.photoPortraitPairFill -> ImageView.ScaleType.CENTER_CROP
+                else -> ImageView.ScaleType.FIT_CENTER
+            }
         foregroundImageView.scaleType = scaleType
         companionImageView.scaleType = scaleType
     }

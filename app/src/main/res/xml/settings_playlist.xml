@@ -83,6 +83,13 @@
                     app:key="photo_portrait_side_by_side"
                     app:summary="@string/playlist_photo_portrait_side_by_side_summary"
                     app:title="@string/playlist_photo_portrait_side_by_side_title" />
+
+                <CheckBoxPreference
+                    app:defaultValue="false"
+                    app:dependency="photo_portrait_side_by_side"
+                    app:key="photo_portrait_pair_fill"
+                    app:summary="@string/playlist_photo_portrait_pair_fill_summary"
+                    app:title="@string/playlist_photo_portrait_pair_fill_title" />
         </PreferenceCategory>
 
         <PreferenceCategory app:title="@string/category_sound_background_music">
