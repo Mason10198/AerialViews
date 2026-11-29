@@ -18,6 +18,7 @@ import com.neilturner.aerialviews.databinding.OverlayViewBinding
 import com.neilturner.aerialviews.databinding.VideoViewBinding
 import com.neilturner.aerialviews.models.LoadingStatus
 import com.neilturner.aerialviews.models.MediaPlaylist
+import com.neilturner.aerialviews.models.enums.AerialMediaSource
 import com.neilturner.aerialviews.models.enums.AerialMediaType
 import com.neilturner.aerialviews.models.enums.DateType
 import com.neilturner.aerialviews.models.enums.LocationType
@@ -26,8 +27,10 @@ import com.neilturner.aerialviews.models.enums.OverlayType
 import com.neilturner.aerialviews.models.enums.ProgressBarLocation
 import com.neilturner.aerialviews.models.music.MusicPlaylist
 import com.neilturner.aerialviews.models.prefs.GeneralPrefs
+import com.neilturner.aerialviews.models.prefs.ImmichMediaPrefs
 import com.neilturner.aerialviews.models.prefs.SonosPrefs
 import com.neilturner.aerialviews.models.videos.AerialMedia
+import com.neilturner.aerialviews.providers.immich.ImmichVideoPreloader
 import com.neilturner.aerialviews.services.KtorServer
 import com.neilturner.aerialviews.services.MediaService
 import com.neilturner.aerialviews.services.MusicPlayer
@@ -83,6 +86,8 @@ class ScreenController(
 ) : OnVideoPlayerEventListener,
     OnImagePlayerEventListener {
     private val mainScope = CoroutineScope(Dispatchers.Main)
+    private val videoPreloader = ImmichVideoPreloader(context, mainScope)
+    private var preloadHold: Job? = null
     private lateinit var playlist: MediaPlaylist
     private var overlayHelper: OverlayHelper
     private val resources by lazy { context.resources }
@@ -506,7 +511,9 @@ class ScreenController(
 
         // Videos
         if (media.type == AerialMediaType.VIDEO) {
-            videoPlayer.setVideo(media)
+            val local = videoPreloader.local(media.uri)
+            if (local != null) Timber.i("Immich video playing from disk preload")
+            videoPlayer.setVideo(media, local?.let(android.net.Uri::fromFile))
             videoViewBinding.root.visibility = View.VISIBLE
             imageViewBinding.root.visibility = View.INVISIBLE
         }
@@ -676,6 +683,8 @@ class ScreenController(
     private fun fadeOutCurrentItem() {
         if (!canSkip) return
         canSkip = false
+        preloadHold?.cancel()
+        preloadHold = null
 
         overlayHelper.findOverlay<MetadataOverlay>().forEach {
             it.isFadingOutMedia = true
@@ -910,6 +919,7 @@ class ScreenController(
         // Release before detaching: View.removeCallbacks() does nothing once mAttachInfo is null,
         // which would leave pending delayed messages holding the view and the Activity alive.
         videoPlayer.release()
+        videoPreloader.close()
         // Remove video view from parent to break context reference chain
         val videoParent = videoViewBinding.root.parent as? ViewGroup
         videoParent?.removeView(videoViewBinding.root)
@@ -1214,7 +1224,10 @@ class ScreenController(
     }
 
     override fun onVideoPrepared() {
-        if (!blackOutMode && PlaybackCallbacks.videoEventAppliesTo(currentMedia?.type)) fadeInNextItem()
+        if (!blackOutMode && PlaybackCallbacks.videoEventAppliesTo(currentMedia?.type)) {
+            if (currentMedia?.uri?.let(videoPreloader::local) != null) prepareUpcomingVideo()
+            fadeInNextItem()
+        }
     }
 
     override fun onVideoError() {
@@ -1234,7 +1247,25 @@ class ScreenController(
         }
     }
 
-    override fun onImageFinished() = fadeOutCurrentItem()
+    override fun onImageFinished() {
+        val upcoming =
+            if (this::playlist.isInitialized && !loopUntilSkipped && ImmichMediaPrefs.preloadVideos) {
+                playlist.peekAhead(PLAYLIST_ITEMS_LOOKAHEAD).firstOrNull()?.value
+            } else {
+                null
+            }
+        if (upcoming != null && videoPreloader.isPreparing(upcoming.uri)) {
+            preloadHold?.cancel()
+            preloadHold =
+                mainScope.launch {
+                    videoPreloader.await(upcoming.uri)
+                    preloadHold = null
+                    fadeOutCurrentItem()
+                }
+        } else {
+            fadeOutCurrentItem()
+        }
+    }
 
     override fun onImageError() = handleError()
 
@@ -1348,9 +1379,21 @@ class ScreenController(
             }
         }
 
+    private fun prepareUpcomingVideo() {
+        if (ImmichMediaPrefs.preloadVideos && this::playlist.isInitialized) {
+            playlist
+                .peekAhead(PLAYLIST_ITEMS_LOOKAHEAD)
+                .firstOrNull {
+                    it.value.type == AerialMediaType.VIDEO && it.value.source == AerialMediaSource.IMMICH
+                }?.value
+                ?.let { videoPreloader.prepare(it.uri) }
+        }
+    }
+
     override fun onImagePrepared() {
         Timber.d("onImagePrepared")
         if (blackOutMode) return
+        prepareUpcomingVideo()
         currentMedia
             ?.takeIf { it.type == AerialMediaType.IMAGE }
             ?.let { updateMetadataOverlayData(it) }

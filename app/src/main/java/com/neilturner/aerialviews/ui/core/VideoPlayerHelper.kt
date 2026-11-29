@@ -169,8 +169,14 @@ object VideoPlayerHelper {
         player: ExoPlayer,
         media: AerialMedia,
         includeSeparateAudio: Boolean = true,
+        localVideoUri: android.net.Uri? = null,
     ) {
-        val video = createMediaSource(context, MediaItem.fromUri(media.uri), media.source)
+        val video =
+            if (localVideoUri == null) {
+                createMediaSource(context, MediaItem.fromUri(media.uri), media.source)
+            } else {
+                ProgressiveMediaSource.Factory(DefaultDataSource.Factory(context)).createMediaSource(MediaItem.fromUri(localVideoUri))
+            }
         val audioUri = media.audioUri
 
         val mediaSource =

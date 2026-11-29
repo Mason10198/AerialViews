@@ -38,6 +38,7 @@ object ImmichMediaPrefs : KotprefModel(), ImmichUrlPrefs, ImmichAssetPrefs, Immi
     override val kotprefName = "${context.packageName}_preferences"
 
     var enabled by booleanPref(false, "immich_media_enabled")
+    var preloadVideos by booleanPref(true, "immich_preload_videos")
     val mediaSelection by stringSetPref("immich_media_selection") {
         MediaSelection.defaultSelection
     }

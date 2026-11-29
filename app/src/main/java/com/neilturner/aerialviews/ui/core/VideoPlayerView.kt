@@ -125,7 +125,10 @@ class VideoPlayerView
             cancelVolumeFade()
         }
 
-        fun setVideo(media: AerialMedia) {
+        fun setVideo(
+            media: AerialMedia,
+            localVideoUri: android.net.Uri? = null,
+        ) {
             // A pending finish timer belongs to the previous video, not this one.
             removeCallbacks(almostFinishedRunnable)
             state = VideoState() // Reset params for each video
@@ -139,11 +142,20 @@ class VideoPlayerView
                 PhilipsMediaCodecAdapterFactory.mediaUrl = media.uri.toString()
             }
 
-            prepareMediaSource(media)
+            prepareMediaSource(media, localVideoUri)
         }
 
-        private fun prepareMediaSource(media: AerialMedia) {
-            VideoPlayerHelper.setupMediaSource(context, exoPlayer, media, includeSeparateAudio = !separateAudioFailed)
+        private fun prepareMediaSource(
+            media: AerialMedia,
+            localVideoUri: android.net.Uri? = null,
+        ) {
+            VideoPlayerHelper.setupMediaSource(
+                context,
+                exoPlayer,
+                media,
+                includeSeparateAudio = !separateAudioFailed,
+                localVideoUri = localVideoUri,
+            )
             applyMuteState()
 
             // Disable subtitles/text tracks by default

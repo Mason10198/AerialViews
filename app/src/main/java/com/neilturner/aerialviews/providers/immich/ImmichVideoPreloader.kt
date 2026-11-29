@@ -1,0 +1,152 @@
+package com.neilturner.aerialviews.providers.immich
+
+import android.content.Context
+import android.net.Uri
+import com.neilturner.aerialviews.data.network.ServerConfig
+import com.neilturner.aerialviews.data.network.SslHelper
+import com.neilturner.aerialviews.data.network.UrlParser
+import com.neilturner.aerialviews.models.enums.ImmichAuthType
+import com.neilturner.aerialviews.models.prefs.ImmichMediaPrefs
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.Request
+import timber.log.Timber
+import java.io.File
+import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
+import java.util.UUID
+import java.util.concurrent.TimeUnit
+
+/** One sequential download, up to two complete clips, private to this screensaver session. */
+internal class ImmichVideoPreloader(
+    context: Context,
+    private val scope: CoroutineScope,
+) {
+    private val directory = File(context.cacheDir, "$CACHE_PREFIX${UUID.randomUUID()}")
+    private val completed = linkedMapOf<Uri, File>()
+    private val attempted = mutableSetOf<Uri>()
+    private var active: Pair<Uri, Deferred<File?>>? = null
+    private val client by lazy {
+        SslHelper()
+            .createOkHttpClient(ServerConfig("", ImmichMediaPrefs.validateSsl))
+            .newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .callTimeout(120, TimeUnit.SECONDS)
+            .build()
+    }
+
+    fun local(uri: Uri): File? = completed[uri]?.takeIf(File::isFile)
+
+    fun prepare(uri: Uri) {
+        if (local(uri) != null || active?.second?.isActive == true || uri in attempted) return
+        val origin = runCatching { UrlParser.parseServerUrl(ImmichMediaPrefs.url).toHttpUrlOrNull() }.getOrNull() ?: return
+        val target = uri.toString().toHttpUrlOrNull() ?: return
+        if (origin.scheme != target.scheme || origin.host != target.host || origin.port != target.port) return
+        if (completed.size >= 2) {
+            val oldest = completed.entries.first()
+            oldest.value.delete()
+            completed.remove(oldest.key)
+            attempted.remove(oldest.key)
+        }
+        attempted.add(uri)
+        val request =
+            Request
+                .Builder()
+                .url(target)
+                .apply {
+                    if (ImmichMediaPrefs.authType == ImmichAuthType.API_KEY) header("X-API-Key", ImmichMediaPrefs.apiKey.trim())
+                }.build()
+        active = uri to
+            scope.async {
+                val file = withContext(Dispatchers.IO) { download(request) }
+                if (file != null) completed[uri] = file
+                file
+            }
+    }
+
+    fun isPreparing(uri: Uri): Boolean = active?.let { it.first == uri && it.second.isActive } == true
+
+    suspend fun await(uri: Uri) {
+        val task = active?.takeIf { it.first == uri }?.second ?: return
+        if (task.isActive && withTimeoutOrNull(90_000) { task.join() } == null) task.cancel()
+    }
+
+    fun close() {
+        val task = active?.second
+        task?.cancel()
+        // No partially written clip is ever returned to the player.
+        task?.invokeOnCompletion { directory.deleteRecursively() }
+        if (task == null) directory.deleteRecursively()
+    }
+
+    private suspend fun download(request: Request): File? {
+        val coroutine = kotlinx.coroutines.currentCoroutineContext()
+        cleanOrphanedSessions(directory.parentFile)
+        if (!directory.exists() && !directory.mkdir()) return null
+        val file = File(directory, "${UUID.randomUUID()}.video")
+        var ready = false
+        try {
+            client.newCall(request).execute().use { response ->
+                if (response.code != 200) return null
+                val length = response.body.contentLength()
+                if (length !in 1..CLIP_LIMIT || directory.usableSpace < length + MIN_FREE_SPACE) return null
+                response.body.byteStream().use { input ->
+                    file.outputStream().use { output -> copyImmichVideo(input, output, length) { coroutine.ensureActive() } }
+                }
+                ready = true
+                Timber.i("Immich preload ready: %d bytes", length)
+                return file
+            }
+        } catch (e: CancellationException) {
+            Timber.i("Immich preload canceled after %d bytes", file.length())
+            throw e
+        } catch (_: IOException) {
+            Timber.i("Immich preload unavailable; streaming remains available")
+            return null
+        } finally {
+            if (!ready) file.delete()
+        }
+    }
+
+    private companion object {
+        const val CACHE_PREFIX = "immich-video-session-"
+        private var cleaned = false
+
+        @Synchronized
+        fun cleanOrphanedSessions(root: File?) {
+            if (cleaned) return
+            root?.listFiles()?.filter { it.isDirectory && it.name.startsWith(CACHE_PREFIX) }?.forEach { it.deleteRecursively() }
+            cleaned = true
+        }
+
+        const val CLIP_LIMIT = 128L * 1024 * 1024
+        const val MIN_FREE_SPACE = 256L * 1024 * 1024
+    }
+}
+
+internal fun copyImmichVideo(
+    input: InputStream,
+    output: OutputStream,
+    length: Long,
+    checkActive: () -> Unit,
+) {
+    val buffer = ByteArray(64 * 1024)
+    var total = 0L
+    while (total < length) {
+        checkActive()
+        val read = input.read(buffer, 0, minOf(buffer.size.toLong(), length - total).toInt())
+        if (read <= 0) throw IOException("Truncated preload")
+        output.write(buffer, 0, read)
+        total += read
+    }
+    checkActive()
+}

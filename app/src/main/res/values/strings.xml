@@ -1030,4 +1030,6 @@
     <string name="playlist_collage_size_four">Up to 4 photos</string>
     <string name="playlist_collage_size_five">Up to 5 photos</string>
     <string name="playlist_collage_size_auto">Auto (based on photo shape)</string>
+    <string name="immich_preload_videos">Preload upcoming Immich videos</string>
+    <string name="immich_preload_videos_summary">Buffer up to two clips to temporary disk storage while photos play.</string>
 </resources>
