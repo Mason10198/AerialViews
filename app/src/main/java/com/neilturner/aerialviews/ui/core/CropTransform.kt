@@ -7,7 +7,13 @@ internal data class CropTransform(
     val scale: Float,
     val x: Float,
     val y: Float,
-)
+) {
+    fun zoomAround(
+        factor: Float,
+        anchorX: Float,
+        anchorY: Float,
+    ): CropTransform = CropTransform(scale * factor, anchorX + (x - anchorX) * factor, anchorY + (y - anchorY) * factor)
+}
 
 internal fun portraitCrop(
     imageWidth: Int,
@@ -15,6 +21,7 @@ internal fun portraitCrop(
     width: Int,
     height: Int,
     faces: List<ImmichFaceBox>,
+    onFocus: ((Float, Float) -> Unit)? = null,
 ): CropTransform? {
     if (minOf(imageWidth, imageHeight, width, height) <= 0) return null
     val scale = maxOf(width.toFloat() / imageWidth, height.toFloat() / imageHeight)
@@ -60,11 +67,14 @@ internal fun portraitCrop(
         val center = if (start != null && end != null) (start + end) / 2 else imageSize / 2
         return (pane / 2f - center).coerceIn((pane - imageSize).coerceAtMost(0f), 0f)
     }
-    return CropTransform(
-        scale,
-        offset(focus?.left, focus?.right, scaledWidth, width),
-        offset(focus?.top, focus?.bottom, scaledHeight, height),
-    )
+    val crop =
+        CropTransform(
+            scale,
+            offset(focus?.left, focus?.right, scaledWidth, width),
+            offset(focus?.top, focus?.bottom, scaledHeight, height),
+        )
+    if (focus != null) onFocus?.invoke((focus.left + focus.right) / 2 + crop.x, (focus.top + focus.bottom) / 2 + crop.y)
+    return crop
 }
 
 private data class CropBox(

@@ -1673,4 +1673,14 @@
         <item>270</item>
     </string-array>
     <string name="portrait_rotation_default" translatable="false">0</string>
+    <string-array name="portrait_pair_motion_entries">
+        <item>@string/playlist_portrait_pair_motion_off</item>
+        <item>@string/playlist_portrait_pair_motion_drift</item>
+        <item>@string/playlist_portrait_pair_motion_push</item>
+    </string-array>
+    <string-array name="portrait_pair_motion_values" translatable="false">
+        <item>off</item>
+        <item>drift</item>
+        <item>push</item>
+    </string-array>
 </resources>

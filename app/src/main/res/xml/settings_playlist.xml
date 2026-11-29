@@ -97,6 +97,15 @@
                     app:key="photo_portrait_pair_smart_crop"
                     app:summary="@string/playlist_photo_portrait_pair_smart_crop_summary"
                     app:title="@string/playlist_photo_portrait_pair_smart_crop_title" />
+
+                <ListPreference
+                    app:defaultValue="off"
+                    app:dependency="photo_portrait_side_by_side"
+                    app:entries="@array/portrait_pair_motion_entries"
+                    app:entryValues="@array/portrait_pair_motion_values"
+                    app:key="photo_portrait_pair_motion"
+                    app:title="@string/playlist_portrait_pair_motion_title"
+                    app:useSimpleSummaryProvider="true" />
         </PreferenceCategory>
 
         <PreferenceCategory app:title="@string/category_sound_background_music">

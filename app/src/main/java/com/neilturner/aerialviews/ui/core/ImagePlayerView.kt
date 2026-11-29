@@ -1,5 +1,6 @@
 package com.neilturner.aerialviews.ui.core
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.drawable.Animatable
 import android.graphics.drawable.Drawable
@@ -90,6 +91,35 @@ class ImagePlayerView : FrameLayout {
         companionLoad = null
     }
 
+    private var pairMotion = PortraitPairMotion.OFF
+    private var motionAnimator: ValueAnimator? = null
+    private var reversePairMotion = false
+
+    private fun stopPairMotion() {
+        motionAnimator?.cancel()
+        motionAnimator = null
+        pairMotion = PortraitPairMotion.OFF
+    }
+
+    private fun startPairMotion(durationMs: Long) {
+        val effect = pairMotion
+        if (effect == PortraitPairMotion.OFF || durationMs <= 0) return
+        val fill = GeneralPrefs.photoPortraitPairFill
+        reversePairMotion = !reversePairMotion
+        val reverse = reversePairMotion
+        motionAnimator?.cancel()
+        motionAnimator =
+            ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = durationMs
+                addUpdateListener {
+                    val progress = it.animatedFraction
+                    foregroundImageView.motionZoom(effect.zoom(progress, fill, reverse))
+                    companionImageView.motionZoom(effect.zoom(progress, fill, !reverse))
+                }
+                start()
+            }
+    }
+
     private var pausedTimestamp: Long = 0
     private var totalDuration: Long = 0
     private var remainingDuration: Long = 0
@@ -153,6 +183,7 @@ class ImagePlayerView : FrameLayout {
     }
 
     fun release() {
+        stopPairMotion()
         imageGeneration++
         cancelCompanion()
         ioJob.cancel()
@@ -375,6 +406,10 @@ class ImagePlayerView : FrameLayout {
         firstFaces: List<ImmichFaceBox> = emptyList(),
         secondFaces: List<ImmichFaceBox> = emptyList(),
     ) {
+        stopPairMotion()
+        if (companion != null && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ValueAnimator.areAnimatorsEnabled())) {
+            pairMotion = PortraitPairMotion.fromPreference(GeneralPrefs.photoPortraitPairMotion)
+        }
         blurHelper.update(drawable.takeIf { shouldShowBlurBackground(media, it, companion != null) })
         setForegroundDrawable(drawable, companion)
         setScaleMode(drawable.intrinsicWidth, drawable.intrinsicHeight, companion != null, firstFaces, secondFaces)
@@ -526,6 +561,7 @@ class ImagePlayerView : FrameLayout {
     }
 
     fun stop() {
+        stopPairMotion()
         imageGeneration++
         removeCallbacks(finishedRunnable)
         removeCallbacks(errorRunnable)
@@ -537,6 +573,7 @@ class ImagePlayerView : FrameLayout {
     }
 
     fun pauseTimer() {
+        motionAnimator?.pause()
         pausedTimestamp = System.currentTimeMillis()
         removeCallbacks(finishedRunnable)
     }
@@ -545,6 +582,7 @@ class ImagePlayerView : FrameLayout {
         if (pausedTimestamp > 0) {
             remainingDuration = maxOf(0, remainingDuration - pauseDuration)
             if (remainingDuration > 0) {
+                motionAnimator?.resume()
                 postDelayed(finishedRunnable, remainingDuration)
             } else {
                 // If time has expired, finish immediately
@@ -567,8 +605,9 @@ class ImagePlayerView : FrameLayout {
                 GeneralPrefs.photoPortraitPairFill -> ImageView.ScaleType.CENTER_CROP
                 else -> ImageView.ScaleType.FIT_CENTER
             }
-        foregroundImageView.frame(scaleType, firstFaces)
-        companionImageView.frame(scaleType, secondFaces)
+        val animate = pairMotion != PortraitPairMotion.OFF
+        foregroundImageView.frame(scaleType, firstFaces, animate)
+        companionImageView.frame(scaleType, secondFaces, animate)
     }
 
     private fun resolveForegroundScaleType(
@@ -608,6 +647,7 @@ class ImagePlayerView : FrameLayout {
         val fadeDuration = GeneralPrefs.mediaFadeOutDuration.toLong()
         val durationMinusFade = duration - fadeDuration
 
+        startPairMotion(durationMinusFade)
         totalDuration = duration
         remainingDuration = durationMinusFade
 

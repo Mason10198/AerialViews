@@ -10,14 +10,31 @@ internal class PortraitCropImageView(
     context: Context,
 ) : AppCompatImageView(context) {
     private var faces: List<ImmichFaceBox> = emptyList()
+    private var fill = false
+    private var motion = false
+    private var base: CropTransform? = null
+    private var anchorX = 0f
+    private var anchorY = 0f
+    private var zoom = 1f
+    private val drawMatrix = Matrix()
 
     fun frame(
         type: ImageView.ScaleType,
         boxes: List<ImmichFaceBox>,
+        animated: Boolean,
     ) {
         faces = boxes
-        scaleType = if (type == ImageView.ScaleType.CENTER_CROP && boxes.isNotEmpty()) ImageView.ScaleType.MATRIX else type
-        adjustCrop()
+        fill = type == ImageView.ScaleType.CENTER_CROP
+        motion = animated
+        zoom = 1f
+        scaleType = if (motion || (fill && boxes.isNotEmpty())) ImageView.ScaleType.MATRIX else type
+        calculateBase()
+    }
+
+    fun motionZoom(value: Float) {
+        if (!motion) return
+        zoom = value
+        applyTransform()
     }
 
     override fun onSizeChanged(
@@ -27,17 +44,33 @@ internal class PortraitCropImageView(
         oldh: Int,
     ) {
         super.onSizeChanged(w, h, oldw, oldh)
-        adjustCrop()
+        calculateBase()
     }
 
-    private fun adjustCrop() {
+    private fun calculateBase() {
+        base = null
         if (scaleType != ImageView.ScaleType.MATRIX) return
         val image = drawable ?: return
-        val crop = portraitCrop(image.intrinsicWidth, image.intrinsicHeight, width, height, faces) ?: return
-        imageMatrix =
-            Matrix().apply {
-                setScale(crop.scale, crop.scale)
-                postTranslate(crop.x, crop.y)
+        if (minOf(image.intrinsicWidth, image.intrinsicHeight, width, height) <= 0) return
+        anchorX = width / 2f
+        anchorY = height / 2f
+        base =
+            if (fill) {
+                portraitCrop(image.intrinsicWidth, image.intrinsicHeight, width, height, faces) { x, y ->
+                    anchorX = x.coerceIn(0f, width.toFloat())
+                    anchorY = y.coerceIn(0f, height.toFloat())
+                }
+            } else {
+                val scale = minOf(width.toFloat() / image.intrinsicWidth, height.toFloat() / image.intrinsicHeight)
+                CropTransform(scale, (width - image.intrinsicWidth * scale) / 2, (height - image.intrinsicHeight * scale) / 2)
             }
+        applyTransform()
+    }
+
+    private fun applyTransform() {
+        val transform = base?.zoomAround(zoom, anchorX, anchorY) ?: return
+        drawMatrix.setScale(transform.scale, transform.scale)
+        drawMatrix.postTranslate(transform.x, transform.y)
+        imageMatrix = drawMatrix
     }
 }
