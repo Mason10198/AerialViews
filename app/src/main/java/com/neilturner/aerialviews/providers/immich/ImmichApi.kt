@@ -10,6 +10,11 @@ import retrofit2.http.Path
 import retrofit2.http.Query
 
 interface ImmichApi {
+    @GET("/api/api-keys/me")
+    suspend fun getCurrentApiKey(
+        @Header("x-api-key") key: String,
+    ): Response<ImmichKeyScopes>
+
     @GET("/api/server/version")
     suspend fun getServerVersion(): Response<ServerVersionResponse>
 
@@ -92,6 +97,11 @@ interface ImmichApi {
         @Body searchRequest: SearchMetadataRequest,
     ): Response<SearchAssetsResponse>
 }
+
+@Serializable
+data class ImmichKeyScopes(
+    val permissions: Set<String>,
+)
 
 @Serializable
 data class ServerVersionResponse(
