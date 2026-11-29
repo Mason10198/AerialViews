@@ -1024,4 +1024,10 @@
     <string name="about_version_title">Version</string>
     <string name="about_date_title">Build Date</string>
 
+    <string name="playlist_photo_collage_size">Collage size</string>
+    <string name="playlist_collage_size_pair">2 photos</string>
+    <string name="playlist_collage_size_three">Up to 3 photos</string>
+    <string name="playlist_collage_size_four">Up to 4 photos</string>
+    <string name="playlist_collage_size_five">Up to 5 photos</string>
+    <string name="playlist_collage_size_auto">Auto (based on photo shape)</string>
 </resources>

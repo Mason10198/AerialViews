@@ -1683,4 +1683,18 @@
         <item>drift</item>
         <item>push</item>
     </string-array>
+    <string-array name="photo_collage_size_entries">
+        <item>@string/playlist_collage_size_pair</item>
+        <item>@string/playlist_collage_size_three</item>
+        <item>@string/playlist_collage_size_four</item>
+        <item>@string/playlist_collage_size_five</item>
+        <item>@string/playlist_collage_size_auto</item>
+    </string-array>
+    <string-array name="photo_collage_size_values" translatable="false">
+        <item>2</item>
+        <item>3</item>
+        <item>4</item>
+        <item>5</item>
+        <item>auto</item>
+    </string-array>
 </resources>

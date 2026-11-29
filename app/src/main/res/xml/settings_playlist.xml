@@ -84,6 +84,15 @@
                     app:summary="@string/playlist_photo_portrait_side_by_side_summary"
                     app:title="@string/playlist_photo_portrait_side_by_side_title" />
 
+                <ListPreference
+                    app:defaultValue="2"
+                    app:dependency="photo_portrait_side_by_side"
+                    app:entries="@array/photo_collage_size_entries"
+                    app:entryValues="@array/photo_collage_size_values"
+                    app:key="photo_collage_size"
+                    app:title="@string/playlist_photo_collage_size"
+                    app:useSimpleSummaryProvider="true" />
+
                 <CheckBoxPreference
                     app:defaultValue="false"
                     app:dependency="photo_portrait_side_by_side"
