@@ -64,11 +64,13 @@ import com.neilturner.aerialviews.utils.DreamTiming
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import me.kosert.flowbus.GlobalBus
 import timber.log.Timber
 import kotlin.math.abs
@@ -88,6 +90,12 @@ class ScreenController(
     private val mainScope = CoroutineScope(Dispatchers.Main)
     private val videoPreloader = ImmichVideoPreloader(context, mainScope)
     private var preloadHold: Job? = null
+    private var mixedVideoTarget: android.net.Uri? = null
+    private var mixedWorker: Job? = null
+    private val mixedReady = mutableListOf<ImagePlayerView.MixedPhoto>()
+    private var lastMixedLayout: MixedVideoLayout? = null
+    private var mixedPhotoViews: List<PortraitCropImageView> = emptyList()
+
     private lateinit var playlist: MediaPlaylist
     private var overlayHelper: OverlayHelper
     private val resources by lazy { context.resources }
@@ -475,6 +483,7 @@ class ScreenController(
         isPaused = false
         pauseStartTime = 0
         currentMedia = media
+        resetMixedLayout()
         overlayStateStore.resetForNextMedia()
 
         if (media.uri.toString().contains("smb://")) {
@@ -511,6 +520,7 @@ class ScreenController(
 
         // Videos
         if (media.type == AerialMediaType.VIDEO) {
+            if (GeneralPrefs.mixedVideoLayouts && mixedVideoTarget != media.uri) prepareMixedLayout(media, playlist.peekAhead(12))
             val local = videoPreloader.local(media.uri)
             if (local != null) Timber.i("Immich video playing from disk preload")
             videoPlayer.setVideo(media, local?.let(android.net.Uri::fromFile))
@@ -920,6 +930,7 @@ class ScreenController(
         // which would leave pending delayed messages holding the view and the Activity alive.
         videoPlayer.release()
         videoPreloader.close()
+        mixedWorker?.cancel()
         // Remove video view from parent to break context reference chain
         val videoParent = videoViewBinding.root.parent as? ViewGroup
         videoParent?.removeView(videoViewBinding.root)
@@ -1226,6 +1237,7 @@ class ScreenController(
     override fun onVideoPrepared() {
         if (!blackOutMode && PlaybackCallbacks.videoEventAppliesTo(currentMedia?.type)) {
             if (currentMedia?.uri?.let(videoPreloader::local) != null) prepareUpcomingVideo()
+            showMixedLayout()
             fadeInNextItem()
         }
     }
@@ -1379,6 +1391,84 @@ class ScreenController(
             }
         }
 
+    private fun resetMixedLayout() {
+        val parent = videoViewBinding.root.parent as? FrameLayout ?: return
+        for (photo in mixedPhotoViews) parent.removeView(photo)
+        mixedPhotoViews = emptyList()
+        videoViewBinding.root.layoutParams = FrameLayout.LayoutParams(-1, -1)
+        videoPlayer.resizeMode = VideoPlayerHelper.getResizeMode(GeneralPrefs.videoScale)
+    }
+
+    private fun prepareMixedLayout(
+        video: AerialMedia,
+        candidates: List<IndexedValue<AerialMedia>>,
+    ) {
+        if (mixedVideoTarget == video.uri) return
+        mixedVideoTarget = video.uri
+        mixedWorker?.cancel()
+        mixedReady.clear()
+        mixedWorker =
+            mainScope.launch {
+                withTimeoutOrNull(15_000) {
+                    val photos = candidates.filter { it.value.type == AerialMediaType.IMAGE }.take(5)
+                    val downloads = photos.take(3).map { candidate -> async { imagePlayer.prepareMixedPhoto(candidate) } }
+                    for (download in downloads) {
+                        download.await()?.let { mixedReady.add(it) }
+                    }
+                    if (mixedReady.size < 2) {
+                        for (candidate in photos.drop(3)) {
+                            imagePlayer.prepareMixedPhoto(candidate)?.let { mixedReady.add(it) }
+                            if (mixedReady.size >= 2) break
+                        }
+                    }
+                }
+            }
+    }
+
+    private fun showMixedLayout() {
+        val video = currentMedia ?: return
+        val parent = videoViewBinding.root.parent as? FrameLayout ?: return
+        if (!GeneralPrefs.mixedVideoLayouts || !videoPlayer.isPortraitVideo || parent.width <= parent.height) return
+        if (mixedVideoTarget != video.uri) return
+        val resident = playlist.peekAhead(PLAYLIST_ITEMS_LOOKAHEAD).associate { it.index to it.value.uri }
+        val eligible = mixedReady.filter { resident[it.index] == it.media.uri }
+        val portrait = eligible.filter { it.drawable.intrinsicWidth < it.drawable.intrinsicHeight }
+        val choices = mixedVideoChoices(eligible.size, portrait.isNotEmpty(), lastMixedLayout)
+        val choice = choices.randomOrNull() ?: MixedVideoLayout.SOLO
+        lastMixedLayout = choice
+        mixedWorker?.cancel()
+        mixedVideoTarget = null
+        mixedReady.clear()
+        if (choice == MixedVideoLayout.SOLO) return
+        val photos = if (choice == MixedVideoLayout.PAIR) portrait.shuffled().take(1) else eligible.shuffled().take(2)
+        val videoOnLeft = kotlin.random.Random.nextBoolean()
+        val w = parent.width
+        val h = parent.height
+        val videoWidth = if (photos.size == 1) w / 2 else (w * 0.42f).toInt()
+        val photoWidth = w - videoWidth
+        val videoLeft = if (videoOnLeft) 0 else photoWidth
+        val photoLeft = if (videoOnLeft) videoWidth else 0
+        videoViewBinding.root.layoutParams = FrameLayout.LayoutParams(videoWidth, h).apply { leftMargin = videoLeft }
+        videoPlayer.resizeMode = androidx.media3.ui.AspectRatioFrameLayout.RESIZE_MODE_FIT
+        mixedPhotoViews =
+            photos.mapIndexed { i, photo ->
+                val top = h * i / photos.size
+                val bottom = h * (i + 1) / photos.size
+                PortraitCropImageView(context).apply {
+                    cropToPadding = true
+                    val params =
+                        FrameLayout.LayoutParams(photoWidth, bottom - top).apply {
+                            leftMargin = photoLeft
+                            topMargin = top
+                        }
+                    parent.addView(this, parent.indexOfChild(videoViewBinding.root) + 1, params)
+                    imagePlayer.frameMixedPhoto(this, photo)
+                    playlist.markPaired(photo.index)
+                }
+            }
+        Timber.i("Mixed video layout: %d photo companions", photos.size)
+    }
+
     private fun prepareUpcomingVideo() {
         if (ImmichMediaPrefs.preloadVideos && this::playlist.isInitialized) {
             playlist
@@ -1394,6 +1484,11 @@ class ScreenController(
         Timber.d("onImagePrepared")
         if (blackOutMode) return
         prepareUpcomingVideo()
+        if (GeneralPrefs.mixedVideoLayouts && this::playlist.isInitialized) {
+            val upcoming = playlist.peekAhead(PLAYLIST_ITEMS_LOOKAHEAD)
+            val firstVideo = upcoming.indexOfFirst { it.value.type == AerialMediaType.VIDEO }
+            if (firstVideo in 0..2) prepareMixedLayout(upcoming[firstVideo].value, upcoming.drop(firstVideo + 1))
+        }
         currentMedia
             ?.takeIf { it.type == AerialMediaType.IMAGE }
             ?.let { updateMetadataOverlayData(it) }

@@ -273,6 +273,9 @@ class VideoPlayerView
             exoPlayer.stop()
         }
 
+        val isPortraitVideo: Boolean
+            get() = exoPlayer.videoSize.let { it.width > 0 && it.height > 0 && it.width * it.pixelWidthHeightRatio < it.height }
+
         val currentPosition
             get() = exoPlayer.currentPosition.toInt()
 

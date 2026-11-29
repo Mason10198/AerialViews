@@ -258,6 +258,7 @@ object GeneralPrefs : KotprefModel() {
     var photoPortraitPairFill by booleanPref(false, "photo_portrait_pair_fill")
     var photoPortraitPairSmartCrop by booleanPref(false, "photo_portrait_pair_smart_crop")
     var photoPortraitPairMotion by stringPref("off", "photo_portrait_pair_motion")
+    var mixedVideoLayouts by booleanPref(false, "mixed_video_layouts")
     var photoCollageSize by stringPref("2", "photo_collage_size")
     var photoScalePortrait by nullableEnumValuePref(PhotoScale.CENTER_CROP, "photo_scale_portrait")
     var photoScaleLandscape by nullableEnumValuePref(PhotoScale.CENTER_CROP, "photo_scale_landscape")

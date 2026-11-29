@@ -115,6 +115,11 @@
                     app:key="photo_portrait_pair_motion"
                     app:title="@string/playlist_portrait_pair_motion_title"
                     app:useSimpleSummaryProvider="true" />
+                <CheckBoxPreference
+                    app:defaultValue="false"
+                    app:key="mixed_video_layouts"
+                    app:title="@string/playlist_mixed_video_layouts"
+                    app:summary="@string/playlist_mixed_video_layouts_summary" />
         </PreferenceCategory>
 
         <PreferenceCategory app:title="@string/category_sound_background_music">

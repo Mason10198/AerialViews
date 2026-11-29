@@ -22,6 +22,7 @@ internal fun portraitCrop(
     width: Int,
     height: Int,
     faces: List<ImmichFaceBox>,
+    protectAllFaces: Boolean = false,
     onFocus: ((Float, Float, Float) -> Unit)? = null,
 ): CropTransform? {
     if (minOf(imageWidth, imageHeight, width, height) <= 0) return null
@@ -48,6 +49,18 @@ internal fun portraitCrop(
             0f - bestCropStart(boxes.map { it.left..it.right }, scaledWidth, width.toFloat()),
             0f - bestCropStart(boxes.map { it.top..it.bottom }, scaledHeight, height.toFloat()),
         )
+    if (protectAllFaces && (
+            boxes.isEmpty() || boxes.size != faces.size ||
+                boxes.any {
+                    it.left + crop.x < -EPSILON || it.right + crop.x > width + EPSILON ||
+                        it.top + crop.y < -EPSILON || it.bottom + crop.y > height + EPSILON
+                }
+        )
+    ) {
+        val fit = minOf(width.toFloat() / imageWidth, height.toFloat() / imageHeight)
+        onFocus?.invoke(width / 2f, height / 2f, 1f)
+        return CropTransform(fit, (width - imageWidth * fit) / 2f, (height - imageHeight * fit) / 2f)
+    }
     if (boxes.isNotEmpty() && onFocus != null) {
         val fullyVisible =
             boxes.filter {

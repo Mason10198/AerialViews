@@ -69,6 +69,7 @@ class ImagePlayerView : FrameLayout {
     private val mainScope = CoroutineScope(Dispatchers.Main + mainJob)
 
     private data class CompanionPhoto(
+        val source: AerialMediaSource,
         val drawable: Drawable,
         val preview: FaceCropPreview?,
     )
@@ -237,7 +238,7 @@ class ImagePlayerView : FrameLayout {
                 }
             companionLoad = CollagePreparation(worker, ready, setting)
         }
-        val preview = if (candidates.isNotEmpty()) smartPreview(media) else null
+        val preview = smartPreview(media)
         if (preview != null) {
             primaryFaces = ioScope.async { faceSource.load(preview) }
         }
@@ -352,7 +353,7 @@ class ImagePlayerView : FrameLayout {
                                                 pending.setting,
                                             ).drop(1).map { prepared[it - 1] }
                                         val primary = primaryFaces
-                                        val firstFaces = primary.takeIf { selected.isNotEmpty() && usingFacePreview }
+                                        val firstFaces = primary.takeIf { usingFacePreview }
                                         val others =
                                             selected.map { photo ->
                                                 photo.value.preview?.let { preview -> ioScope.async { faceSource.load(preview) } }
@@ -369,12 +370,35 @@ class ImagePlayerView : FrameLayout {
                                             }
                                         if (generation != imageGeneration) return@launch
                                         selected.forEach { listener?.onPortraitCompanionShown(it.index) }
-                                        showImage(media, drawable, selected.map { it.value.drawable }, faces)
+                                        showImage(
+                                            media,
+                                            drawable,
+                                            selected.map { it.value.drawable },
+                                            faces,
+                                            selected.map { it.value.source },
+                                        )
                                     }
                             } else {
                                 pending?.worker?.cancel()
-                                primaryFaces?.cancel()
-                                showImage(media, drawable)
+                                val first = primaryFaces
+                                if (first == null || !usingFacePreview) {
+                                    first?.cancel()
+                                    showImage(media, drawable)
+                                } else {
+                                    companionJob =
+                                        mainScope.launch {
+                                            try {
+                                                withTimeoutOrNull(FACE_REVEAL_DEADLINE_MS) { first.join() }
+                                                if (generation ==
+                                                    imageGeneration
+                                                ) {
+                                                    showImage(media, drawable, faces = listOf(first.readyFaces()))
+                                                }
+                                            } finally {
+                                                first.cancel()
+                                            }
+                                        }
+                                }
                             }
                         },
                     ).listener(
@@ -421,6 +445,7 @@ class ImagePlayerView : FrameLayout {
         drawable: Drawable,
         companions: List<Drawable> = emptyList(),
         faces: List<List<ImmichFaceBox>> = emptyList(),
+        companionSources: List<AerialMediaSource> = emptyList(),
     ) {
         stopPairMotion()
         if (companions.isNotEmpty() && (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || ValueAnimator.areAnimatorsEnabled())) {
@@ -429,15 +454,43 @@ class ImagePlayerView : FrameLayout {
         val useBlur = companions.size < 2 && (!GeneralPrefs.photoPortraitPairFill || companions.isEmpty())
         blurHelper.update(drawable.takeIf { useBlur && shouldShowBlurBackground(media, it, companions.isNotEmpty()) })
         setForegroundDrawable(drawable, companions)
-        setScaleMode(drawable.intrinsicWidth, drawable.intrinsicHeight, companions.size + 1, faces)
+        setScaleMode(drawable.intrinsicWidth, drawable.intrinsicHeight, companions.size + 1, faces, listOf(media.source) + companionSources)
         setupFinishedRunnable()
     }
 
     private suspend fun Deferred<List<ImmichFaceBox>>?.readyFaces(): List<ImmichFaceBox> =
         if (this != null && isCompleted && !isCancelled) await() else emptyList()
 
-    private fun smartPreview(media: AerialMedia): FaceCropPreview? =
-        if (GeneralPrefs.photoPortraitPairFill && GeneralPrefs.photoPortraitPairSmartCrop) faceCropPreview(media) else null
+    private fun protectImmichPhoto(source: AerialMediaSource?): Boolean =
+        source == AerialMediaSource.IMMICH && GeneralPrefs.photoPortraitPairSmartCrop
+
+    internal data class MixedPhoto(
+        val index: Int,
+        val media: AerialMedia,
+        val drawable: Drawable,
+        val faces: List<ImmichFaceBox>,
+    )
+
+    internal suspend fun prepareMixedPhoto(candidate: IndexedValue<AerialMedia>): MixedPhoto? =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val media = candidate.value
+            val (w, h) = resolveTargetSize()
+            val photo = loadCompanionDrawable(media, smartPreview(media), w, h) ?: return@withContext null
+            if (shouldSkipBlurBackground(media, photo.drawable)) return@withContext null
+            val faces = photo.preview?.let { withTimeoutOrNull(400) { faceSource.load(it) } }.orEmpty()
+            MixedPhoto(candidate.index, media, photo.drawable, faces)
+        }
+
+    internal fun frameMixedPhoto(
+        view: PortraitCropImageView,
+        photo: MixedPhoto,
+    ) {
+        val scale = if (GeneralPrefs.photoPortraitPairFill) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
+        view.setImageDrawable(photo.drawable)
+        view.frame(scale, photo.faces, false, protectImmichPhoto(photo.media.source))
+    }
+
+    private fun smartPreview(media: AerialMedia): FaceCropPreview? = if (protectImmichPhoto(media.source)) faceCropPreview(media) else null
 
     private suspend fun loadCompanionDrawable(
         media: AerialMedia,
@@ -456,7 +509,7 @@ class ImagePlayerView : FrameLayout {
                         .allowHardware(true)
                         .build()
                 (imageLoader.execute(request) as? SuccessResult)?.image?.asDrawable(resources)?.let { drawable ->
-                    CompanionPhoto(drawable, preview.takeIf { smartStream != null })
+                    CompanionPhoto(media.source, drawable, preview.takeIf { smartStream != null })
                 }
             }
         } catch (e: CancellationException) {
@@ -597,6 +650,7 @@ class ImagePlayerView : FrameLayout {
         height: Int,
         count: Int,
         faces: List<List<ImmichFaceBox>>,
+        sources: List<AerialMediaSource>,
     ) {
         val scaleType =
             when {
@@ -606,7 +660,7 @@ class ImagePlayerView : FrameLayout {
             }
         photoViews.take(count).forEachIndexed { i, view ->
             val animate = pairMotion != PortraitPairMotion.OFF && (count == 2 || i == 0)
-            view.frame(scaleType, faces.getOrNull(i).orEmpty(), animate)
+            view.frame(scaleType, faces.getOrNull(i).orEmpty(), animate, protectImmichPhoto(sources.getOrNull(i)))
         }
     }
 

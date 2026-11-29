@@ -828,7 +828,7 @@
     <string name="playlist_photo_portrait_pair_fill_title">Fill the screen with portrait pairs</string>
     <string name="playlist_photo_portrait_pair_fill_summary">Crop each portrait to fill its half of the screen. Turn off to keep the whole photo visible.</string>
     <string name="playlist_photo_portrait_pair_smart_crop_title">Frame portrait pairs around faces</string>
-    <string name="playlist_photo_portrait_pair_smart_crop_summary">Use Immich face positions with API-key access and Preview photo quality. Use a center crop when face data is unavailable.</string>
+    <string name="playlist_photo_portrait_pair_smart_crop_summary">Use Immich face positions with API-key access and Preview photo quality. Show the whole photo when a crop cannot safely keep every face.</string>
     <string name="playlist_portrait_pair_motion_title">Portrait pair motion</string>
     <string name="playlist_portrait_pair_motion_off">Off</string>
     <string name="playlist_portrait_pair_motion_drift">Gentle drift</string>
@@ -1032,4 +1032,6 @@
     <string name="playlist_collage_size_auto">Auto (based on photo shape)</string>
     <string name="immich_preload_videos">Preload upcoming Immich videos</string>
     <string name="immich_preload_videos_summary">Buffer up to two clips to temporary disk storage while photos play.</string>
+    <string name="playlist_mixed_video_layouts">Mix portrait videos and photos</string>
+    <string name="playlist_mixed_video_layouts_summary">Shuffle solo videos with portrait videos beside one or two photos.</string>
 </resources>

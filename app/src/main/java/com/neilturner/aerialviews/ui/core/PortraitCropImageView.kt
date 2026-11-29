@@ -11,6 +11,7 @@ internal class PortraitCropImageView(
 ) : AppCompatImageView(context) {
     private var faces: List<ImmichFaceBox> = emptyList()
     private var fill = false
+    private var protectFaces = false
     private var motion = false
     private var base: CropTransform? = null
     private var anchorX = 0f
@@ -23,12 +24,14 @@ internal class PortraitCropImageView(
         type: ImageView.ScaleType,
         boxes: List<ImmichFaceBox>,
         animated: Boolean,
+        protectFaces: Boolean = false,
     ) {
         faces = boxes
+        this.protectFaces = protectFaces
         fill = type == ImageView.ScaleType.CENTER_CROP
         motion = animated
         zoom = 1f
-        scaleType = if (motion || (fill && boxes.isNotEmpty())) ImageView.ScaleType.MATRIX else type
+        scaleType = if (motion || (fill && (boxes.isNotEmpty() || protectFaces))) ImageView.ScaleType.MATRIX else type
         calculateBase()
     }
 
@@ -58,7 +61,14 @@ internal class PortraitCropImageView(
         anchorY = height / 2f
         base =
             if (fill) {
-                portraitCrop(image.intrinsicWidth, image.intrinsicHeight, width, height, faces) { x, y, safeZoom ->
+                portraitCrop(
+                    image.intrinsicWidth,
+                    image.intrinsicHeight,
+                    width,
+                    height,
+                    faces,
+                    protectAllFaces = protectFaces,
+                ) { x, y, safeZoom ->
                     maxZoom = safeZoom
                     anchorX = x.coerceIn(0f, width.toFloat())
                     anchorY = y.coerceIn(0f, height.toFloat())

@@ -81,4 +81,16 @@ internal class PortraitCropTest {
         assertTrue(fullyVisible(group[0], crop))
         assertEquals(-125f, crop.y)
     }
+
+    @Test
+    fun `protect all fits the whole photo when opposite faces cannot both fit`() {
+        val faces = listOf(face(10, 70), face(720, 790))
+        assertEquals(CropTransform(1.25f, 250f, 0f), portraitCrop(400, 800, 1000, 1000, faces, protectAllFaces = true))
+    }
+
+    @Test
+    fun `protect all falls back to fit if face data arrived too late`() {
+        val expected = CropTransform(1.25f, 250f, 0f)
+        assertEquals(expected, portraitCrop(400, 800, 1000, 1000, emptyList(), protectAllFaces = true))
+    }
 }
