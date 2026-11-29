@@ -59,8 +59,8 @@ internal fun portraitCrop(
         val top = group.minOf { it.top } + crop.y
         val right = group.maxOf { it.right } + crop.x
         val bottom = group.maxOf { it.bottom } + crop.y
-        val x = ((left + right) / 2f).coerceIn(0f, width.toFloat())
-        val y = ((top + bottom) / 2f).coerceIn(0f, height.toFloat())
+        val x = width / 2f
+        val y = height / 2f
         // Zoom must not turn any fully visible face into a clipped one. If the crop
         // couldn't fit everybody, keep it static instead of making visibility worse.
         val zoom =
@@ -95,7 +95,9 @@ private fun bestCropStart(
 ): Float {
     val end = (image - pane).coerceAtLeast(0f)
     if (end <= EPSILON || faces.isEmpty()) return end / 2f
-    val preferred = ((faces.minOf { it.start } + faces.maxOf { it.endInclusive } - pane) / 2f).coerceIn(0f, end)
+    // Faces constrain the crop; they do not become its center. Preserve the
+    // neutral composition whenever it gives the same face visibility.
+    val preferred = end / 2f
     val candidates =
         buildList {
             add(preferred)

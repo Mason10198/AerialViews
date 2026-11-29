@@ -10,13 +10,13 @@ internal class PortraitCropTest {
     @Test
     fun `top face shifts crop without exposing pixels outside photo`() {
         val top = ImmichFaceBox(400, 800, 100, 10, 260, 130)
-        assertEquals(CropTransform(2.5f, 0f, 0f), portraitCrop(400, 800, 1000, 1000, listOf(top)))
+        assertEquals(CropTransform(2.5f, 0f, -25f), portraitCrop(400, 800, 1000, 1000, listOf(top)))
     }
 
     @Test
     fun `bottom face clips to the lower edge`() {
         val bottom = ImmichFaceBox(400, 800, 100, 670, 260, 790)
-        assertEquals(CropTransform(2.5f, 0f, -1000f), portraitCrop(400, 800, 1000, 1000, listOf(bottom)))
+        assertEquals(CropTransform(2.5f, 0f, -975f), portraitCrop(400, 800, 1000, 1000, listOf(bottom)))
     }
 
     @Test
@@ -55,6 +55,22 @@ internal class PortraitCropTest {
         assertEquals(listOf(true, true, false), group.map { fullyVisible(it, crop) })
         assertEquals(1f, safeZoom)
         assertEquals(crop, portraitCrop(400, 800, 1000, 1000, group.reversed()))
+    }
+
+    @Test
+    fun `a high face that is already visible does not pull the crop upward`() {
+        val group = listOf(face(215, 260), face(285, 335))
+        val crop = requireNotNull(portraitCrop(400, 800, 1000, 1000, group))
+        assertEquals(-500f, crop.y)
+        assertTrue(group.all { fullyVisible(it, crop) })
+    }
+
+    @Test
+    fun `a face just outside the center crop shifts only enough to fit`() {
+        val group = listOf(face(175, 240), face(260, 310))
+        val crop = requireNotNull(portraitCrop(400, 800, 1000, 1000, group))
+        assertEquals(-437.5f, crop.y)
+        assertTrue(group.all { fullyVisible(it, crop) })
     }
 
     @Test
