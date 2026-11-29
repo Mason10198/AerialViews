@@ -50,7 +50,8 @@ class VideoPlayerView
         private var listener: OnVideoPlayerEventListener? = null
         private var almostFinishedRunnable =
             Runnable {
-                listener?.onVideoAlmostFinished()
+                // A wall-clock callback may already be queued when playback stalls.
+                if (exoPlayer.isPlaying) listener?.onVideoAlmostFinished()
             }
         private var canChangePlaybackSpeedRunnable = Runnable { this.canChangePlaybackSpeed = true }
         private var onErrorRunnable =
@@ -284,7 +285,8 @@ class VideoPlayerView
                 Player.STATE_READY -> {}
 
                 Player.STATE_BUFFERING -> {
-                    Timber.i("Buffering...")
+                    removeCallbacks(almostFinishedRunnable)
+                    Timber.i("Buffering at %d ms; buffered through %d ms", exoPlayer.currentPosition, exoPlayer.bufferedPosition)
                     if (progressBar) GlobalBus.post(ProgressBarEvent(ProgressState.PAUSE))
                 }
             }
@@ -344,6 +346,14 @@ class VideoPlayerView
                 } else {
                     Timber.i("Preparing again...")
                 }
+            }
+        }
+
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            if (isPlaying && state.ready) {
+                setupAlmostFinishedRunnable()
+            } else if (!isPlaying) {
+                removeCallbacks(almostFinishedRunnable)
             }
         }
 
@@ -547,6 +557,7 @@ class VideoPlayerView
 
         private fun setupAlmostFinishedRunnable() {
             removeCallbacks(almostFinishedRunnable)
+            if (!exoPlayer.isPlaying) return
 
             if (state.startPosition <= 0 && state.endPosition <= 0 && state.type != AerialMediaSource.RTSP) {
                 if (GeneralPrefs.loopUntilSkipped) {
