@@ -16,6 +16,7 @@ internal class PortraitCropImageView(
     private var anchorX = 0f
     private var anchorY = 0f
     private var zoom = 1f
+    private var maxZoom = Float.POSITIVE_INFINITY
     private val drawMatrix = Matrix()
 
     fun frame(
@@ -52,11 +53,13 @@ internal class PortraitCropImageView(
         if (scaleType != ImageView.ScaleType.MATRIX) return
         val image = drawable ?: return
         if (minOf(image.intrinsicWidth, image.intrinsicHeight, width, height) <= 0) return
+        maxZoom = Float.POSITIVE_INFINITY
         anchorX = width / 2f
         anchorY = height / 2f
         base =
             if (fill) {
-                portraitCrop(image.intrinsicWidth, image.intrinsicHeight, width, height, faces) { x, y ->
+                portraitCrop(image.intrinsicWidth, image.intrinsicHeight, width, height, faces) { x, y, safeZoom ->
+                    maxZoom = safeZoom
                     anchorX = x.coerceIn(0f, width.toFloat())
                     anchorY = y.coerceIn(0f, height.toFloat())
                 }
@@ -68,7 +71,7 @@ internal class PortraitCropImageView(
     }
 
     private fun applyTransform() {
-        val transform = base?.zoomAround(zoom, anchorX, anchorY) ?: return
+        val transform = base?.zoomAround(zoom.coerceAtMost(maxZoom), anchorX, anchorY) ?: return
         drawMatrix.setScale(transform.scale, transform.scale)
         drawMatrix.postTranslate(transform.x, transform.y)
         imageMatrix = drawMatrix

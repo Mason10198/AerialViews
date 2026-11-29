@@ -2,6 +2,7 @@ package com.neilturner.aerialviews.ui.core
 
 import com.neilturner.aerialviews.providers.immich.ImmichFaceBox
 import kotlin.math.abs
+import kotlin.math.min
 
 internal data class CropTransform(
     val scale: Float,
@@ -21,7 +22,7 @@ internal fun portraitCrop(
     width: Int,
     height: Int,
     faces: List<ImmichFaceBox>,
-    onFocus: ((Float, Float) -> Unit)? = null,
+    onFocus: ((Float, Float, Float) -> Unit)? = null,
 ): CropTransform? {
     if (minOf(imageWidth, imageHeight, width, height) <= 0) return null
     val scale = maxOf(width.toFloat() / imageWidth, height.toFloat() / imageHeight)
@@ -41,40 +42,93 @@ internal fun portraitCrop(
             val box = CropBox(x(face.boundingBoxX1), y(face.boundingBoxY1), x(face.boundingBoxX2), y(face.boundingBoxY2))
             box.takeIf { it.left < it.right && it.top < it.bottom }
         }
-    val union =
-        if (boxes.isEmpty()) {
-            null
-        } else {
-            CropBox(
-                boxes.minOf {
-                    it.left
-                },
-                boxes.minOf { it.top },
-                boxes.maxOf { it.right },
-                boxes.maxOf { it.bottom },
-            )
-        }
-    val focus =
-        union?.takeIf { it.right - it.left <= width && it.bottom - it.top <= height }
-            ?: boxes.maxByOrNull { (it.right - it.left) * (it.bottom - it.top) }
-
-    fun offset(
-        start: Float?,
-        end: Float?,
-        imageSize: Float,
-        pane: Int,
-    ): Float {
-        val center = if (start != null && end != null) (start + end) / 2 else imageSize / 2
-        return (pane / 2f - center).coerceIn((pane - imageSize).coerceAtMost(0f), 0f)
-    }
     val crop =
         CropTransform(
             scale,
-            offset(focus?.left, focus?.right, scaledWidth, width),
-            offset(focus?.top, focus?.bottom, scaledHeight, height),
+            0f - bestCropStart(boxes.map { it.left..it.right }, scaledWidth, width.toFloat()),
+            0f - bestCropStart(boxes.map { it.top..it.bottom }, scaledHeight, height.toFloat()),
         )
-    if (focus != null) onFocus?.invoke((focus.left + focus.right) / 2 + crop.x, (focus.top + focus.bottom) / 2 + crop.y)
+    if (boxes.isNotEmpty() && onFocus != null) {
+        val fullyVisible =
+            boxes.filter {
+                it.left + crop.x >= -EPSILON && it.right + crop.x <= width + EPSILON &&
+                    it.top + crop.y >= -EPSILON && it.bottom + crop.y <= height + EPSILON
+            }
+        val group = fullyVisible.ifEmpty { boxes }
+        val left = group.minOf { it.left } + crop.x
+        val top = group.minOf { it.top } + crop.y
+        val right = group.maxOf { it.right } + crop.x
+        val bottom = group.maxOf { it.bottom } + crop.y
+        val x = ((left + right) / 2f).coerceIn(0f, width.toFloat())
+        val y = ((top + bottom) / 2f).coerceIn(0f, height.toFloat())
+        // Zoom must not turn any fully visible face into a clipped one. If the crop
+        // couldn't fit everybody, keep it static instead of making visibility worse.
+        val zoom =
+            if (fullyVisible.size != boxes.size) {
+                1f
+            } else {
+                minOf(
+                    zoomLimit(x, x - left),
+                    zoomLimit(width - x, right - x),
+                    zoomLimit(y, y - top),
+                    zoomLimit(height - y, bottom - y),
+                ).coerceAtLeast(1f)
+            }
+        onFocus(x, y, zoom)
+    }
     return crop
+}
+
+private const val EPSILON = 0.001f
+
+private fun zoomLimit(
+    space: Float,
+    distance: Float,
+): Float = if (distance <= EPSILON) Float.POSITIVE_INFINITY else space / distance
+
+/** Edge-to-edge fill crops on only one axis. Consider every point at which a face enters,
+ * leaves, or becomes fully visible. Equal votes for every face, independent of its size. */
+private fun bestCropStart(
+    faces: List<ClosedFloatingPointRange<Float>>,
+    image: Float,
+    pane: Float,
+): Float {
+    val end = (image - pane).coerceAtLeast(0f)
+    if (end <= EPSILON || faces.isEmpty()) return end / 2f
+    val preferred = ((faces.minOf { it.start } + faces.maxOf { it.endInclusive } - pane) / 2f).coerceIn(0f, end)
+    val candidates =
+        buildList {
+            add(preferred)
+            add(0f)
+            add(end)
+            for ((left, right) in faces.map { it.start to it.endInclusive }) {
+                for (start in listOf(left, right, left - pane, right - pane)) add(start.coerceIn(0f, end))
+            }
+        }
+    var best = preferred
+    var bestCount = -1
+    var bestCoverage = -1f
+    for (start in candidates) {
+        var whole = 0
+        var coverage = 0f
+        for (face in faces) {
+            val right = face.endInclusive
+            if (face.start >= start - EPSILON && right <= start + pane + EPSILON) whole++
+            coverage += ((min(right, start + pane) - maxOf(face.start, start)) / (right - face.start)).coerceIn(0f, 1f)
+        }
+        if (whole > bestCount || (
+                whole == bestCount && (
+                    coverage > bestCoverage + EPSILON ||
+                        (abs(coverage - bestCoverage) <= EPSILON && abs(start - preferred) < abs(best - preferred))
+                )
+            )
+        ) {
+            best = start
+            bestCount = whole
+            bestCoverage = coverage
+        }
+    }
+    return best
 }
 
 private data class CropBox(
