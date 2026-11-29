@@ -39,6 +39,8 @@ class ImmichRepository(
         }
     }
 
+    internal suspend fun checkKey(required: Set<String>): ImmichKeyCheck = checkImmichKey(immichClient, apiKey, required)
+
     /** Cached server major version. Null means not yet fetched. */
     private var cachedServerMajorVersion: Int? = null
 

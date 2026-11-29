@@ -34,6 +34,8 @@ class ImmichMediaProvider(
         return ProviderFetchResult.Success(media = result.first, summary = result.second)
     }
 
+    internal suspend fun checkKey(required: Set<String>): ImmichKeyCheck = repository.checkKey(required)
+
     override suspend fun fetchMetadata(media: List<AerialMedia>): List<AerialMedia> = media
 
     /**

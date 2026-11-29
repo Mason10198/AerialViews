@@ -16,12 +16,15 @@ import com.neilturner.aerialviews.models.enums.ImmichAuthType
 import com.neilturner.aerialviews.models.prefs.ImmichMediaPrefs
 import com.neilturner.aerialviews.providers.ProviderFetchResult
 import com.neilturner.aerialviews.providers.immich.Album
+import com.neilturner.aerialviews.providers.immich.ImmichKeyStatus
 import com.neilturner.aerialviews.providers.immich.ImmichMediaProvider
+import com.neilturner.aerialviews.providers.immich.configuredImmichScopes
 import com.neilturner.aerialviews.ui.controls.MenuStateFragment
 import com.neilturner.aerialviews.ui.helpers.DialogHelper
 import com.neilturner.aerialviews.ui.helpers.PermissionHelper
 import com.neilturner.aerialviews.utils.FirebaseHelper
 import com.neilturner.aerialviews.utils.setSummaryFromValues
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.launch
 import timber.log.Timber
@@ -239,14 +242,67 @@ class ImmichVideosFragment :
             )
         progressDialog.show()
 
-        val provider = ImmichMediaProvider(requireContext(), ImmichMediaPrefs)
         val message =
-            when (val result = provider.fetch()) {
-                is ProviderFetchResult.Success -> result.summary
-                is ProviderFetchResult.Error -> result.message
+            try {
+                val provider = ImmichMediaProvider(requireContext(), ImmichMediaPrefs)
+                val check =
+                    if (ImmichMediaPrefs.authType == ImmichAuthType.API_KEY) {
+                        provider.checkKey(configuredImmichScopes(ImmichMediaPrefs))
+                    } else {
+                        null
+                    }
+                val permissions =
+                    when (check?.status) {
+                        null -> {
+                            ""
+                        }
+
+                        ImmichKeyStatus.EMPTY -> {
+                            getString(R.string.immich_key_empty)
+                        }
+
+                        ImmichKeyStatus.INVALID -> {
+                            getString(R.string.immich_key_invalid)
+                        }
+
+                        ImmichKeyStatus.UNVERIFIED -> {
+                            getString(R.string.immich_key_unverified)
+                        }
+
+                        ImmichKeyStatus.VERIFIED -> {
+                            check.permissions.entries.joinToString("\n") { (name, granted) ->
+                                val status = getString(if (granted) R.string.immich_key_granted else R.string.immich_key_missing)
+                                val label = if (name == "face.read") getString(R.string.immich_key_faces) else name
+                                "$label: $status"
+                            }
+                        }
+                    }
+                val media =
+                    if (check?.hasMissingRequired == true || check?.status == ImmichKeyStatus.INVALID ||
+                        check?.status == ImmichKeyStatus.EMPTY
+                    ) {
+                        ""
+                    } else {
+                        try {
+                            when (val result = provider.fetch()) {
+                                is ProviderFetchResult.Success -> result.summary
+                                is ProviderFetchResult.Error -> result.message
+                            }
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (_: Exception) {
+                            getString(R.string.immich_key_media_test_failed)
+                        }
+                    }
+                listOf(permissions, media).filter(String::isNotBlank).joinToString("\n\n")
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                getString(R.string.immich_key_media_test_failed)
+            } finally {
+                progressDialog.dismiss()
             }
 
-        progressDialog.dismiss()
         DialogHelper.showOnMain(requireContext(), getString(R.string.immich_media_test_results), message)
     }
 

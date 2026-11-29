@@ -377,6 +377,13 @@
     <string name="immich_media_search_subfolders_summary">Search all subfolders for videos &amp; photos</string>
 
     <string name="immich_media_test_results">Test results</string>
+    <string name="immich_key_empty">Enter an Immich API key first.</string>
+    <string name="immich_key_invalid">Immich rejected this API key.</string>
+    <string name="immich_key_unverified">API key permissions could not be verified. Check the server URL and Immich version.</string>
+    <string name="immich_key_granted">Granted</string>
+    <string name="immich_key_missing">Missing</string>
+    <string name="immich_key_faces">face.read (needed only for Immich face-aware cropping)</string>
+    <string name="immich_key_media_test_failed">Unable to list Immich media. Check the server address and source settings.</string>
 
     <string name="immich_media_url_title">Server URL</string>
     <string name="immich_media_url_summary">Enter server URL (e.g., 192.168.1.100:8080)</string>
